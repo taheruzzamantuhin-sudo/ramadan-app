@@ -13,14 +13,16 @@
 // the existing in-page timers in notify.ts remain the only mechanism.
 //
 // Scheduling model: syncNativeSchedule() rebuilds the whole pending set
-// from the days the app already knows (today, tomorrow, the coming week
-// and the full Ramadan calendar when loaded) — hadith at 08:00 and at
-// Iftar−10 min, a prayer hadith at each of the five waqt starts, Sehri
-// alarm at Fajr−alarmMinutes — then reconciles against what the OS
-// already holds: stale entries are cancelled, missing ones are added, and
-// entries whose time or text changed are replaced. It runs on every app
-// open and whenever the underlying data or settings change, so the OS
-// schedule is always a fresh copy of the app's own schedule.
+// from the days the app already knows (today, tomorrow, the coming four
+// weeks and the full Ramadan calendar when loaded) — hadith at 08:00 and
+// at Iftar−10 min, a prayer hadith at each of the five waqt starts, Sehri
+// alarm at Fajr−alarmMinutes, and special-fast reminders (evening before
+// + Fajr−45 min) for Monday/Thursday and Ayyam al-Beed days — then
+// reconciles against what the OS already holds: stale entries are
+// cancelled, missing ones are added, and entries whose time or text
+// changed are replaced. It runs on every app open and whenever the
+// underlying data or settings change, so the OS schedule is always a
+// fresh copy of the app's own schedule.
 
 import { Capacitor } from "@capacitor/core";
 import {
@@ -29,6 +31,7 @@ import {
 } from "@capacitor/local-notifications";
 import { hadithNotification, hadithSlotsForDay, type DayLike } from "./notify";
 import { PRAYER_HADITHS, WAQTS, prayerHadithIndex } from "./prayer-hadiths";
+import { specialFastForDay, specialFastLabel } from "./fasting-days";
 
 /** True only inside the Capacitor native shell (the Android APK). */
 export function isNativeShell(): boolean {
@@ -48,7 +51,19 @@ const KIND_HADITH_EVENING = 2;
 const KIND_SEHRI_ALARM = 3;
 // Waqt prayer-hadith kinds: Fajr 4, Dhuhr 5, Asr 6, Maghrib 7, Isha 8.
 const KIND_WAQT = [4, 5, 6, 7, 8];
-const KIND_MAX = 8;
+// Special-fast reminders, both keyed to the FAST day's dateISO: kind 9 is
+// the evening-before reminder (fires 19:30 on the previous day) and
+// kind 0 is the Sehri reminder on the fast day itself (Fajr − 45 min).
+const KIND_FAST_EVE = 9;
+const KIND_FAST_SEHRI = 0;
+
+/** True when an OS pending-notification id is one of ours: every id we
+ *  schedule is epochDay * 10 + kind (kind 0–9) for a plausible epoch day
+ *  (≈ 2022–2079), so anything in that shape belongs to this app. */
+function isOurId(id: number): boolean {
+  const day = Math.floor(id / 10);
+  return day >= 19000 && day <= 40000;
+}
 
 function epochDayOf(dateISO: string): number {
   return Math.floor(Date.parse(`${dateISO}T00:00:00Z`) / 86400000);
@@ -64,6 +79,7 @@ function idFor(dateISO: string, kind: number): number {
 const HADITH_CHANNEL = "hadith-reminders";
 const ALARM_CHANNEL = "sehri-alarm";
 const WAQT_CHANNEL = "waqt-hadith";
+const FAST_CHANNEL = "special-fasting";
 
 async function ensureChannels(): Promise<void> {
   try {
@@ -87,6 +103,14 @@ async function ensureChannels(): Promise<void> {
       id: WAQT_CHANNEL,
       name: "ওয়াক্তে নামাজের হাদিস",
       description: "প্রতিটি নামাজের ওয়াক্ত শুরুতে নামাজের ফজিলতের হাদিস",
+      importance: 4,
+      vibration: true,
+      visibility: 1,
+    });
+    await LocalNotifications.createChannel({
+      id: FAST_CHANNEL,
+      name: "বিশেষ রোজার রিমাইন্ডার",
+      description: "সোমবার, বৃহস্পতিবার ও আইয়ামে বীজের নফল রোজার আগের সন্ধ্যার ও সেহরির রিমাইন্ডার",
       importance: 4,
       vibration: true,
       visibility: 1,
@@ -178,6 +202,8 @@ export async function nativeShowNow(
 // ---------- the schedule sync ----------
 
 export interface NativeSyncDay extends DayLike {
+  weekdayEn: string;
+  hijriMonth: number;
   timings: {
     fajr: string;
     dhuhr: string;
@@ -191,6 +217,7 @@ export interface NativeSyncInput {
   days: NativeSyncDay[];
   hadithEnabled: boolean;
   waqtHadithEnabled: boolean;
+  fastingEnabled: boolean;
   alarmEnabled: boolean;
   alarmMinutes: number;
   /** "ভোর ৫:১৯" style label for the alarm body, built by the caller. */
@@ -279,6 +306,45 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
         }
       }
     }
+    if (input.fastingEnabled) {
+      // Special voluntary fasts (Mon/Thu + Ayyam al-Beed; never in
+      // Ramadan — specialFastForDay excludes it): an evening-before
+      // reminder at 19:30 and a Sehri reminder at Fajr − 45 min on the
+      // fast day, on their own channel and ids so they never clash with
+      // the Ramadan Sehri alarm above.
+      const f = specialFastForDay(day);
+      if (f) {
+        const label = specialFastLabel(f, input.bn);
+        const eveBase = localMs(day.dateISO, "19:30");
+        if (eveBase !== null) {
+          const eveMs = eveBase - 86400000;
+          if (eveMs > now) {
+            out.push({
+              id: idFor(day.dateISO, KIND_FAST_EVE),
+              title: "আগামীকাল বিশেষ রোজা",
+              body: `আগামীকাল ${label} — নফল রোজা রাখতে পারেন।`,
+              atMs: eveMs,
+              channelId: FAST_CHANNEL,
+            });
+          }
+        }
+        const m = day.timings.fajr.match(/(\d{1,2}):(\d{2})/);
+        if (m) {
+          const [y = 2027, mo = 1, d = 1] = day.dateISO.split("-").map(Number);
+          const fajrMs = Date.UTC(y, mo - 1, d, Number(m[1]) - 6, Number(m[2]), 0);
+          const atMs = fajrMs - 45 * 60000;
+          if (atMs > now) {
+            out.push({
+              id: idFor(day.dateISO, KIND_FAST_SEHRI),
+              title: "সেহরির রিমাইন্ডার — বিশেষ রোজা",
+              body: `আজ ${label} — সেহরি শেষ হতে ${input.bn(45)} মিনিট বাকি, আজ সেহরি শেষ ${input.fmtTime(day.timings.fajr)}। তাড়াতাড়ি সেহরি সেরে নিন।`,
+              atMs,
+              channelId: FAST_CHANNEL,
+            });
+          }
+        }
+      }
+    }
   }
   return out;
 }
@@ -302,9 +368,9 @@ export async function syncNativeSchedule(
     const pending = await LocalNotifications.getPending();
 
     // Cancel anything the OS holds that we no longer want (our ids only —
-    // the id arithmetic marks them: epochDay*10 + 1..8).
+    // the id arithmetic marks them: epochDay*10 + kind 0..9).
     const toCancel = pending.notifications
-      .filter((p) => p.id % 10 >= 1 && p.id % 10 <= KIND_MAX && !wantedById.has(p.id))
+      .filter((p) => isOurId(p.id) && !wantedById.has(p.id))
       .map((p) => ({ id: p.id }));
     if (toCancel.length > 0) {
       await LocalNotifications.cancel({ notifications: toCancel });
@@ -312,8 +378,8 @@ export async function syncNativeSchedule(
 
     // Re-scheduling every wanted entry is simplest and always consistent:
     // the plugin replaces a pending notification scheduled again with the
-    // same id, so changed times/text refresh in place. The set is at most
-    // ~240 entries (30 days × 8).
+    // same id, so changed times/text refresh in place. Days are deduped
+    // by date, so the set stays in the low hundreds at most.
     const toSchedule: LocalNotificationSchema[] = wanted.map((w) => ({
       id: w.id,
       title: w.title,
@@ -336,7 +402,7 @@ export async function cancelAllNative(): Promise<void> {
   try {
     const pending = await LocalNotifications.getPending();
     const ours = pending.notifications
-      .filter((p) => p.id % 10 >= 1 && p.id % 10 <= KIND_MAX)
+      .filter((p) => isOurId(p.id))
       .map((p) => ({ id: p.id }));
     if (ours.length > 0) {
       await LocalNotifications.cancel({ notifications: ours });

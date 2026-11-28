@@ -36,6 +36,7 @@ import { readCache, writeCache } from "./cache";
 import QuranTab from "./QuranTab";
 import QiblaCompass from "./QiblaCompass";
 import { EVENING_ADHKAR, MORNING_ADHKAR, type AdhkarItem } from "./adhkar";
+import { specialFastForDay, specialFastLabel } from "./fasting-days";
 import heroImg from "./assets/media-generation-ramadan-hero-0-dc19abcf-fa4f-498d-a1b9-adca3aa3bdef.webp";
 import mosqueImg from "./assets/mosque-dusk.jpg";
 
@@ -775,13 +776,14 @@ function HeroSlideshow() {
 // ---------- home tab ----------
 
 function HomeTab({
-  user, token, today, tomorrow, calendar, hijriYear, goDua, onRefresh, refreshing, onOpenQibla,
+  user, token, today, tomorrow, calendar, upcoming, hijriYear, goDua, onRefresh, refreshing, onOpenQibla,
 }: {
   user: User;
   token: string;
   today?: DayInfo;
   tomorrow?: DayInfo;
   calendar?: DayInfo[];
+  upcoming?: DayInfo[];
   hijriYear: number;
   goDua: () => void;
   onOpenQibla: () => void;
@@ -804,6 +806,25 @@ function HomeTab({
   const inQadrNights = today.isRamadan && today.hijriDay >= 21;
   const tonightOdd = today.hijriDay % 2 === 1;
   const ashra = ashraOfDay(today.hijriDay);
+
+  // Next special fast day (Mon/Thu or Ayyam al-Beed) among the days the
+  // app already knows — shown as one quiet line under the prayer times.
+  const nextFast = (() => {
+    const seen = new Set<string>();
+    const pool: DayInfo[] = [];
+    for (const d of [today, tomorrow, ...(upcoming ?? []), ...(calendar ?? [])]) {
+      if (d && !seen.has(d.dateISO) && d.dateISO >= today.dateISO) {
+        seen.add(d.dateISO);
+        pool.push(d);
+      }
+    }
+    pool.sort((a, b) => (a.dateISO < b.dateISO ? -1 : 1));
+    for (const d of pool) {
+      const f = specialFastForDay(d);
+      if (f) return { day: d, fast: f };
+    }
+    return null;
+  })();
 
   const prayers: { name: string; time: string; key: string }[] = [
     { name: "ফজর", time: t.fajr, key: "fajr" },
@@ -925,6 +946,16 @@ function HomeTab({
           সময় ইসলামিক ফাউন্ডেশনের পদ্ধতি (ফজর ১৮°) ও হানাফি আসর অনুযায়ী হিসাব করা। চাঁদ দেখার ভিত্তিতে ইসলামিক ফাউন্ডেশনের চূড়ান্ত ঘোষণাই প্রযোজ্য।
         </p>
       </Card>
+
+      {nextFast && (
+        <p className="px-1 text-center text-sm leading-relaxed text-[var(--dim)]">
+          {nextFast.day.dateISO === today.dateISO ? (
+            <>আজ <span className="font-semibold text-[var(--accent)]">বিশেষ রোজা</span> — {specialFastLabel(nextFast.fast, bn)}</>
+          ) : (
+            <>পরের <span className="font-semibold text-[var(--accent)]">বিশেষ রোজা</span>: {specialFastLabel(nextFast.fast, bn)} — {fmtDateBn(nextFast.day)}</>
+          )}
+        </p>
+      )}
 
       <PrayerTrackerCard token={token} hijriYear={hijriYear} today={today} />
 
@@ -1958,11 +1989,14 @@ function HisabTab() {
 
 function NotificationCard({
   hadithNotif, onToggleHadithNotif, waqtHadith, onToggleWaqtHadith,
+  fastRemind, onToggleFastRemind,
 }: {
   hadithNotif: boolean;
   onToggleHadithNotif: (on: boolean) => void;
   waqtHadith: boolean;
   onToggleWaqtHadith: (on: boolean) => void;
+  fastRemind: boolean;
+  onToggleFastRemind: (on: boolean) => void;
 }) {
   const native = isNativeShell();
   const [perm, setPerm] = useState(() => notificationPermission());
@@ -2073,6 +2107,19 @@ function NotificationCard({
         <p className="mt-1 pl-9 text-xs leading-relaxed text-[var(--dim)]">
           প্রতিটি ওয়াক্ত শুরুতে (ফজর, যোহর, আসর, মাগরিব, এশা) নামাজের ফজিলতের একটি সহীহ হাদিস আসবে — আপনার জেলার সময় অনুযায়ী।
         </p>
+        <label className="mt-3 flex cursor-pointer items-center gap-3">
+          <input
+            type="checkbox"
+            checked={fastRemind}
+            onChange={(e) => onToggleFastRemind(e.target.checked)}
+            className="h-6 w-6 shrink-0 accent-[#0b3d2e]"
+            aria-label="বিশেষ রোজার রিমাইন্ডার"
+          />
+          <span className="font-medium">বিশেষ রোজার রিমাইন্ডার</span>
+        </label>
+        <p className="mt-1 pl-9 text-xs leading-relaxed text-[var(--dim)]">
+          প্রতি সোমবার ও বৃহস্পতিবার এবং প্রতি হিজরি মাসের আইয়ামে বীজে (১৩, ১৪, ১৫ তারিখ) নফল রোজার জন্য আগের দিন সন্ধ্যায় একটি রিমাইন্ডার ও ওই দিন ফজরের ৪৫ মিনিট আগে সেহরির রিমাইন্ডার আসবে। রমজান মাসে এই রিমাইন্ডার আসবে না।
+        </p>
       </Card>
     );
   }
@@ -2127,6 +2174,7 @@ function NotificationCard({
 
 function SettingsTab({
   user, token, onLogout, hadithNotif, onToggleHadithNotif, waqtHadith, onToggleWaqtHadith,
+  fastRemind, onToggleFastRemind,
 }: {
   user: User;
   token: string;
@@ -2135,6 +2183,8 @@ function SettingsTab({
   onToggleHadithNotif: (on: boolean) => void;
   waqtHadith: boolean;
   onToggleWaqtHadith: (on: boolean) => void;
+  fastRemind: boolean;
+  onToggleFastRemind: (on: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(user.name);
@@ -2214,6 +2264,8 @@ function SettingsTab({
         onToggleHadithNotif={onToggleHadithNotif}
         waqtHadith={waqtHadith}
         onToggleWaqtHadith={onToggleWaqtHadith}
+        fastRemind={fastRemind}
+        onToggleFastRemind={onToggleFastRemind}
       />
 
       <Card>
@@ -2373,6 +2425,26 @@ export function App() {
     }
   }
 
+  // Special-fast reminders (Mon/Thu + Ayyam al-Beed) — native shell only,
+  // scheduled with the OS via syncNativeSchedule. Device-local
+  // preference, same pattern as the toggles above; defaults to on.
+  const [fastRemind, setFastRemind] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("ramadan-fasting-remind") !== "off";
+    } catch {
+      return true;
+    }
+  });
+
+  function toggleFastRemind(on: boolean) {
+    setFastRemind(on);
+    try {
+      localStorage.setItem("ramadan-fasting-remind", on ? "on" : "off");
+    } catch {
+      // preference just won't persist across restarts
+    }
+  }
+
   // keep the Dhaka date fresh
   useEffect(() => {
     const t = setInterval(() => setTodayISO(isoOf(dhakaNow())), 30000);
@@ -2441,17 +2513,18 @@ export function App() {
       readCache<ApiResponse<typeof api, "getDayTimings">>(`day|${districtEn}|${tomorrowISO}`),
   });
   usePersistCache(`day|${districtEn}|${tomorrowISO}`, tomorrowQ.data);
-  // Coming week's timings — the native notification sync pre-schedules
-  // the waqt prayer-hadith for at least the next 7 days, so it needs more
-  // days than the home screen's today/tomorrow. Native shell only (the
-  // web build never schedules with the OS); each fetched day is written
-  // to the same per-day cache the today/tomorrow queries use, so a later
+  // Coming weeks' timings — the native notification sync pre-schedules
+  // the waqt prayer-hadith and the special-fast reminders (Mon/Thu +
+  // Ayyam al-Beed) a few weeks ahead, so it needs more days than the
+  // home screen's today/tomorrow. Native shell only (the web build
+  // never schedules with the OS); each fetched day is written to the
+  // same per-day cache the today/tomorrow queries use, so a later
   // offline open can still seed from it.
   const weekQ = useQuery({
     queryKey: ["week", districtEn, todayISO],
     queryFn: async () => {
       const out: DayInfo[] = [];
-      for (let i = 0; i < 7; i++) {
+      for (let i = 0; i < 28; i++) {
         const iso = addDaysISO(todayISO, i);
         const r = await api.getDayTimings({ districtEn, dateISO: iso, force: false });
         writeCache(`day|${districtEn}|${iso}`, r);
@@ -2463,7 +2536,7 @@ export function App() {
     staleTime: 6 * 3600 * 1000,
     initialData: () => {
       const out: DayInfo[] = [];
-      for (let i = 0; i < 7; i++) {
+      for (let i = 0; i < 28; i++) {
         const c = readCache<ApiResponse<typeof api, "getDayTimings">>(
           `day|${districtEn}|${addDaysISO(todayISO, i)}`,
         );
@@ -2598,12 +2671,13 @@ export function App() {
       days,
       hadithEnabled: hadithNotif,
       waqtHadithEnabled: waqtHadith,
+      fastingEnabled: fastRemind,
       alarmEnabled: user.alarmEnabled,
       alarmMinutes: user.alarmMinutes,
       fmtTime,
       bn,
     });
-  }, [user, today, tomorrow, weekDays, calendarDays, hadithNotif, waqtHadith]);
+  }, [user, today, tomorrow, weekDays, calendarDays, hadithNotif, waqtHadith, fastRemind]);
 
   function handleAuthed(a: AuthResult) {
     freshAuthAtRef.current = Date.now();
@@ -2693,6 +2767,7 @@ export function App() {
                 today={today}
                 tomorrow={tomorrowQ.data?.day}
                 calendar={calQ.data?.days}
+                upcoming={weekDays}
                 hijriYear={hijriYear}
                 goDua={() => setTab("dua")}
                 onRefresh={refreshTimes}
@@ -2722,6 +2797,8 @@ export function App() {
                 onToggleHadithNotif={toggleHadithNotif}
                 waqtHadith={waqtHadith}
                 onToggleWaqtHadith={toggleWaqtHadith}
+                fastRemind={fastRemind}
+                onToggleFastRemind={toggleFastRemind}
               />
             )}
           </main>
