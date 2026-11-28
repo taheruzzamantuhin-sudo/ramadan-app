@@ -34,6 +34,7 @@ import {
 } from "./native-notify";
 import { readCache, writeCache } from "./cache";
 import QuranTab from "./QuranTab";
+import QiblaCompass from "./QiblaCompass";
 import heroImg from "./assets/media-generation-ramadan-hero-0-dc19abcf-fa4f-498d-a1b9-adca3aa3bdef.webp";
 import mosqueImg from "./assets/mosque-dusk.jpg";
 
@@ -773,7 +774,7 @@ function HeroSlideshow() {
 // ---------- home tab ----------
 
 function HomeTab({
-  user, token, today, tomorrow, calendar, hijriYear, goDua, onRefresh, refreshing,
+  user, token, today, tomorrow, calendar, hijriYear, goDua, onRefresh, refreshing, onOpenQibla,
 }: {
   user: User;
   token: string;
@@ -782,6 +783,7 @@ function HomeTab({
   calendar?: DayInfo[];
   hijriYear: number;
   goDua: () => void;
+  onOpenQibla: () => void;
   onRefresh: () => void;
   refreshing: boolean;
 }) {
@@ -924,6 +926,25 @@ function HomeTab({
       </Card>
 
       <PrayerTrackerCard token={token} hijriYear={hijriYear} today={today} />
+
+      <button
+        type="button"
+        onClick={onOpenQibla}
+        className="card-pro flex w-full items-center gap-3 p-4 text-left"
+        aria-label="কিবলা কম্পাস খুলুন"
+      >
+        <span className="title-chip" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--gold)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="9.2" />
+            <path d="M15.5 8.5 13.4 13.4 8.5 15.5 10.6 10.6Z" fill="var(--gold)" stroke="none" />
+          </svg>
+        </span>
+        <span className="flex-1">
+          <span className="font-display-bn block text-lg font-bold text-[var(--text)]">কিবলা কম্পাস</span>
+          <span className="block text-sm text-[var(--dim)]">কাবা শরীফের দিক দেখুন — ফোন ঘোরালেই ডায়াল ঘুরবে, ইন্টারনেট লাগে না</span>
+        </span>
+        <span aria-hidden="true" className="text-xl font-bold text-[var(--gold)]">›</span>
+      </button>
 
       <Card className="card-goldwash border-l-4 border-l-[var(--gold)]">
         <SectionTitle>আজকের হাদিস — {hadithTopic(hadithIdx)}</SectionTitle>
@@ -2144,6 +2165,7 @@ export function App() {
   const [token, setToken] = useState<string>(() => localStorage.getItem("ramadan-app-token") ?? "");
   const [tab, setTab] = useState<TabId>("home");
   const [quranPara, setQuranPara] = useState<number | null>(null);
+  const [qiblaOpen, setQiblaOpen] = useState(false);
   // When the last fresh login/register happened — used to skip the
   // redundant heartbeat + me refetch right after it.
   const freshAuthAtRef = useRef(0);
@@ -2520,6 +2542,7 @@ export function App() {
                 goDua={() => setTab("dua")}
                 onRefresh={refreshTimes}
                 refreshing={todayQ.isFetching}
+                onOpenQibla={() => setQiblaOpen(true)}
               />
             )}
             {tab === "calendar" && <CalendarTab user={user} calendar={calQ.data?.days} todayISO={todayISO} />}
@@ -2547,6 +2570,9 @@ export function App() {
               />
             )}
           </main>
+          {qiblaOpen && (
+            <QiblaCompass district={findDistrict(user.districtEn)} onClose={() => setQiblaOpen(false)} />
+          )}
           <TabBar tab={tab} setTab={setTab} />
         </>
       )}

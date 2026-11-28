@@ -371,3 +371,50 @@
     animation: none;
   }
 }
+
+/* Qibla compass screen: a deep-green "poster" surface in both colour
+   schemes (like the home hero band), with a soft gold glow at the top
+   and the app's faint tilework dots. */
+.qibla-screen {
+  background:
+    radial-gradient(90% 42% at 50% -6%, rgba(217, 182, 74, 0.2), transparent 60%),
+    radial-gradient(circle at 1px 1px, rgba(201, 162, 39, 0.13) 1.1px, transparent 0) 0 0 / 22px 22px,
+    linear-gradient(180deg, #0f5138 0%, #0b3d2e 42%, #06231a 100%);
+  color: #eef5f0;
+}
+
+/* Fixed gold pointer at the top centre of the dial — the direction the
+   phone is facing. Sits just above the dial face, pointing down in. */
+.qibla-pointer {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 11px solid transparent;
+  border-right: 11px solid transparent;
+  border-top: 18px solid var(--gold);
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
+  z-index: 2;
+}
+
+/* When the phone lines up with the qibla, the whole dial gets a warm
+   gold halo that breathes gently. */
+.qibla-aligned {
+  filter: drop-shadow(0 0 22px rgba(217, 182, 74, 0.55));
+  animation: qibla-breathe 1.6s ease-in-out infinite;
+}
+@keyframes qibla-breathe {
+  0%, 100% {
+    filter: drop-shadow(0 0 14px rgba(217, 182, 74, 0.4));
+  }
+  50% {
+    filter: drop-shadow(0 0 26px rgba(217, 182, 74, 0.65));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qibla-aligned {
+    animation: none;
+  }
+}
