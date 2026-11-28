@@ -456,7 +456,7 @@ function Countdown({ today, tomorrow }: { today: DayInfo; tomorrow?: DayInfo }) 
 
 // ---------- tabs ----------
 
-type TabId = "home" | "calendar" | "amal" | "khatam" | "quran" | "dua" | "hisab" | "settings";
+type TabId = "home" | "calendar" | "amal" | "khatam" | "quran" | "dua" | "asmaul" | "hisab" | "settings";
 
 const TABS: { id: TabId; label: string; path: string }[] = [
   { id: "home", label: "হোম", path: "M3 10.5 12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1Z" },
@@ -465,6 +465,7 @@ const TABS: { id: TabId; label: string; path: string }[] = [
   { id: "khatam", label: "খতম", path: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" },
   { id: "quran", label: "কুরআন", path: "M12 3.5c-1.8-1.6-4.2-2-8-2v16c3.8 0 6.2.4 8 2 1.8-1.6 4.2-2 8-2v-16c-3.8 0-6.2.4-8 2Zm0 0v16M17 7.5c-1.4.1-2.6.4-3.6 1M17 11.5c-1.4.1-2.6.4-3.6 1" },
   { id: "dua", label: "দোয়া", path: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4H6.5A2.5 2.5 0 0 0 4 6.5v13ZM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" },
+  { id: "asmaul", label: "৯৯ নাম", path: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11Z" },
   { id: "hisab", label: "হিসাব", path: "M5 3h14a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01" },
   { id: "settings", label: "সেটিংস", path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09c0 .68.4 1.3 1 1.55.61.26 1.32.13 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01c.26.6.87 1 1.55 1H21a2 2 0 1 1 0 4h-.09c-.68 0-1.3.4-1.51 1Z" },
 ];
@@ -472,7 +473,7 @@ const TABS: { id: TabId; label: string; path: string }[] = [
 function TabBar({ tab, setTab }: { tab: TabId; setTab: (t: TabId) => void }) {
   return (
     <nav aria-label="প্রধান মেনু" className="tabbar-glass fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] pb-safe">
-      <div className="mx-auto grid max-w-2xl grid-cols-8">
+      <div className="mx-auto grid max-w-2xl grid-cols-9">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -1946,15 +1947,51 @@ function AsmaulHusnaSection() {
 
 // ---------- dua tab ----------
 
+type DuaSectionId = "adhkar" | "qadr" | "hadith" | "ashra" | "duas" | "hadith30";
+
+// দোয়া ট্যাবের অংশগুলো — ট্যাবের ওপরে চিপ/সাব-ট্যাব আকারে সাজানো; একবারে
+// শুধু একটি অংশই দেখায়, চিপে চাপলে সেই অংশ খোলে। (আসমাউল হুসনা এখন
+// নিজের আলাদা প্রধান ট্যাবে — তাই এই তালিকায় নেই।) অংশগুলো লুকানো
+// অবস্থায়ও মাউন্ট থাকে, যাতে কাউন্টারসহ কোনো আচরণ বদলে না যায়।
+const DUA_SECTIONS: { id: DuaSectionId; label: string }[] = [
+  { id: "adhkar", label: "আযকার" },
+  { id: "qadr", label: "লাইলাতুল কদর" },
+  { id: "hadith", label: "আজকের হাদিস" },
+  { id: "ashra", label: "আশরার দোয়া" },
+  { id: "duas", label: "দোয়াসমূহ" },
+  { id: "hadith30", label: "৩০ দিনের হাদিস" },
+];
+
 function DuaTab({ today }: { today?: DayInfo }) {
+  const [section, setSection] = useState<DuaSectionId>("adhkar");
   const hadithIdx = today?.isRamadan ? (today.hijriDay - 1) % 30 : 0;
   const qadrDua = DUAS.find((d) => d.title.includes("লাইলাতুল কদর")) ?? DUAS[3]!;
   return (
     <div className="space-y-4">
-      <AdhkarSection />
+      <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="tablist" aria-label="দোয়া ট্যাবের অংশসমূহ">
+        {DUA_SECTIONS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            role="tab"
+            aria-selected={section === s.id}
+            onClick={() => setSection(s.id)}
+            className={`shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-semibold transition-colors ${
+              section === s.id
+                ? "bg-[var(--accent)] text-white shadow ring-1 ring-[var(--gold)]"
+                : "border border-[var(--gold)]/60 bg-[var(--card)] text-[var(--text)]"
+            }`}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
 
-      <AsmaulHusnaSection />
+      <div hidden={section !== "adhkar"}>
+        <AdhkarSection />
+      </div>
 
+      <div hidden={section !== "qadr"}>
       <section className="rounded-[var(--radius)] bg-[var(--night)] p-4 text-white shadow-sm">
         <h2 className="text-lg font-semibold text-[var(--gold)]">লাইলাতুল কদর</h2>
         <p className="mt-1 text-sm leading-relaxed text-slate-200">
@@ -1965,13 +2002,17 @@ function DuaTab({ today }: { today?: DayInfo }) {
         <p className="mt-1 leading-relaxed"><span className="text-slate-300">অর্থ: </span>{qadrDua.bengali}</p>
         <p className="mt-1 text-sm text-slate-300">— {qadrDua.source}</p>
       </section>
+      </div>
 
+      <div hidden={section !== "hadith"}>
       <Card className="border-l-4 border-l-[var(--gold)]">
         <SectionTitle>{today?.isRamadan ? `${ordinalBn(today.hijriDay)} রোজার হাদিস` : "আজকের হাদিস"} — {hadithTopic(hadithIdx)}</SectionTitle>
         <p className="mt-2 leading-relaxed">{(HADITHS[hadithIdx] ?? HADITHS[0]!).text}</p>
         <p className="mt-2 text-sm text-[var(--dim)]">সূত্র: {(HADITHS[hadithIdx] ?? HADITHS[0]!).source}</p>
       </Card>
+      </div>
 
+      <div hidden={section !== "ashra"}>
       <Card>
         <SectionTitle>তিন আশরার দোয়া</SectionTitle>
         <p className="mt-1 text-sm text-[var(--dim)]">
@@ -1996,6 +2037,9 @@ function DuaTab({ today }: { today?: DayInfo }) {
         </div>
       </Card>
 
+      </div>
+
+      <div hidden={section !== "duas"}>
       <Card>
         <SectionTitle>প্রয়োজনীয় দোয়াসমূহ</SectionTitle>
         <div className="mt-2 space-y-5">
@@ -2011,6 +2055,9 @@ function DuaTab({ today }: { today?: DayInfo }) {
         </div>
       </Card>
 
+      </div>
+
+      <div hidden={section !== "hadith30"}>
       <Card>
         <SectionTitle>৩০ দিনের হাদিস — পূর্ণ বিবরণ</SectionTitle>
         <p className="mt-1 text-sm text-[var(--dim)]">
@@ -2031,6 +2078,7 @@ function DuaTab({ today }: { today?: DayInfo }) {
           ))}
         </ol>
       </Card>
+      </div>
     </div>
   );
 }
@@ -3018,6 +3066,7 @@ export function App() {
               />
             )}
             {tab === "dua" && <DuaTab today={today} />}
+            {tab === "asmaul" && <AsmaulHusnaSection />}
             {tab === "hisab" && <HisabTab />}
             {tab === "settings" && (
               <SettingsTab
