@@ -382,38 +382,28 @@
   }
 }
 
-/* One-ayah focus card: each new ayah fades in with a gentle slide from
-   the direction of travel and a barely-there settle scale. The card is
-   remounted per ayah (keyed by the ayah), so the animation replays on
-   every change — auto-advance and prev/next stepping alike. */
-@keyframes ayah-in-next {
+/* One-ayah focus card: the card itself stays perfectly still — only the
+   ayah's text gently rises up from just below while fading in. The card
+   is remounted per ayah (keyed by the ayah), so the animation replays on
+   every change — auto-advance and prev/next stepping alike, and both
+   directions use this same rise (no sideways movement at all). */
+@keyframes ayah-rise {
   from {
     opacity: 0;
-    transform: translateX(28px) scale(0.985);
+    transform: translateY(14px);
   }
   to {
     opacity: 1;
-    transform: translateX(0) scale(1);
-  }
-}
-
-@keyframes ayah-in-prev {
-  from {
-    opacity: 0;
-    transform: translateX(-28px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: translateY(0);
   }
 }
 
 .ayah-card-next {
-  animation: ayah-in-next 0.45s ease both;
+  animation: ayah-rise 0.45s ease both;
 }
 
 .ayah-card-prev {
-  animation: ayah-in-prev 0.45s ease both;
+  animation: ayah-rise 0.45s ease both;
 }
 
 @media (prefers-reduced-motion: reduce) {
