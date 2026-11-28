@@ -37,6 +37,7 @@ import QuranTab from "./QuranTab";
 import QiblaCompass from "./QiblaCompass";
 import { EVENING_ADHKAR, MORNING_ADHKAR, type AdhkarItem } from "./adhkar";
 import { specialFastForDay, specialFastLabel } from "./fasting-days";
+import { importantDayForDay, importantDayLabel } from "./important-days";
 import { ASMAUL_HUSNA, ASMAUL_OFFLINE_URL, ASMAUL_ONLINE_URL } from "./asmaul-husna";
 import heroImg from "./assets/media-generation-ramadan-hero-0-dc19abcf-fa4f-498d-a1b9-adca3aa3bdef.webp";
 import mosqueImg from "./assets/mosque-dusk.jpg";
@@ -827,6 +828,26 @@ function HomeTab({
     return null;
   })();
 
+  // Next important Islamic day (Eid, Arafah, Ashura, a Qadr night, Shabe
+  // Barat/Miraj, Miladunnabi) among the days the app already knows —
+  // shown as one quiet line right beside the next-special-fast line.
+  const nextImportant = (() => {
+    const seen = new Set<string>();
+    const pool: DayInfo[] = [];
+    for (const d of [today, tomorrow, ...(upcoming ?? []), ...(calendar ?? [])]) {
+      if (d && !seen.has(d.dateISO) && d.dateISO >= today.dateISO) {
+        seen.add(d.dateISO);
+        pool.push(d);
+      }
+    }
+    pool.sort((a, b) => (a.dateISO < b.dateISO ? -1 : 1));
+    for (const d of pool) {
+      const ev = importantDayForDay(d);
+      if (ev) return { day: d, ev };
+    }
+    return null;
+  })();
+
   const prayers: { name: string; time: string; key: string }[] = [
     { name: "ফজর", time: t.fajr, key: "fajr" },
     { name: "সূর্যোদয়", time: t.sunrise, key: "sunrise" },
@@ -954,6 +975,16 @@ function HomeTab({
             <>আজ <span className="font-semibold text-[var(--accent)]">বিশেষ রোজা</span> — {specialFastLabel(nextFast.fast, bn)}</>
           ) : (
             <>পরের <span className="font-semibold text-[var(--accent)]">বিশেষ রোজা</span>: {specialFastLabel(nextFast.fast, bn)} — {fmtDateBn(nextFast.day)}</>
+          )}
+        </p>
+      )}
+
+      {nextImportant && (
+        <p className="px-1 text-center text-sm leading-relaxed text-[var(--dim)]">
+          {nextImportant.day.dateISO === today.dateISO ? (
+            <>আজ <span className="font-semibold text-[var(--accent)]">গুরুত্বপূর্ণ দিন</span> — {importantDayLabel(nextImportant.ev, bn)}</>
+          ) : (
+            <>সামনের <span className="font-semibold text-[var(--accent)]">গুরুত্বপূর্ণ দিন</span>: {importantDayLabel(nextImportant.ev, bn)} — {fmtDateBn(nextImportant.day)}</>
           )}
         </p>
       )}
@@ -2148,7 +2179,7 @@ function HisabTab() {
 
 function NotificationCard({
   hadithNotif, onToggleHadithNotif, waqtHadith, onToggleWaqtHadith,
-  fastRemind, onToggleFastRemind,
+  fastRemind, onToggleFastRemind, impDays, onToggleImpDays,
 }: {
   hadithNotif: boolean;
   onToggleHadithNotif: (on: boolean) => void;
@@ -2156,6 +2187,8 @@ function NotificationCard({
   onToggleWaqtHadith: (on: boolean) => void;
   fastRemind: boolean;
   onToggleFastRemind: (on: boolean) => void;
+  impDays: boolean;
+  onToggleImpDays: (on: boolean) => void;
 }) {
   const native = isNativeShell();
   const [perm, setPerm] = useState(() => notificationPermission());
@@ -2279,6 +2312,19 @@ function NotificationCard({
         <p className="mt-1 pl-9 text-xs leading-relaxed text-[var(--dim)]">
           প্রতি সোমবার ও বৃহস্পতিবার এবং প্রতি হিজরি মাসের আইয়ামে বীজে (১৩, ১৪, ১৫ তারিখ) নফল রোজার জন্য আগের দিন সন্ধ্যায় একটি রিমাইন্ডার ও ওই দিন ফজরের ৪৫ মিনিট আগে সেহরির রিমাইন্ডার আসবে। রমজান মাসে এই রিমাইন্ডার আসবে না।
         </p>
+        <label className="mt-3 flex cursor-pointer items-center gap-3">
+          <input
+            type="checkbox"
+            checked={impDays}
+            onChange={(e) => onToggleImpDays(e.target.checked)}
+            className="h-6 w-6 shrink-0 accent-[#0b3d2e]"
+            aria-label="গুরুত্বপূর্ণ দিনের সতর্কতা"
+          />
+          <span className="font-medium">গুরুত্বপূর্ণ দিনের সতর্কতা</span>
+        </label>
+        <p className="mt-1 pl-9 text-xs leading-relaxed text-[var(--dim)]">
+          ঈদুল ফিতর ও ঈদুল আজহার ৩ দিন আগে একটি আগাম সতর্কতা এবং প্রতিটি গুরুত্বপূর্ণ দিনের — আরাফা, আশুরা, লাইলাতুল কদরের বেজোড় রাতগুলো, শবে বরাত, শবে মেরাজ ও ঈদে মিলাদুন্নবী (সা.) — আগের সন্ধ্যায় একটি সতর্কতা আসবে।
+        </p>
       </Card>
     );
   }
@@ -2333,7 +2379,7 @@ function NotificationCard({
 
 function SettingsTab({
   user, token, onLogout, hadithNotif, onToggleHadithNotif, waqtHadith, onToggleWaqtHadith,
-  fastRemind, onToggleFastRemind,
+  fastRemind, onToggleFastRemind, impDays, onToggleImpDays,
 }: {
   user: User;
   token: string;
@@ -2344,6 +2390,8 @@ function SettingsTab({
   onToggleWaqtHadith: (on: boolean) => void;
   fastRemind: boolean;
   onToggleFastRemind: (on: boolean) => void;
+  impDays: boolean;
+  onToggleImpDays: (on: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(user.name);
@@ -2425,6 +2473,8 @@ function SettingsTab({
         onToggleWaqtHadith={onToggleWaqtHadith}
         fastRemind={fastRemind}
         onToggleFastRemind={onToggleFastRemind}
+        impDays={impDays}
+        onToggleImpDays={onToggleImpDays}
       />
 
       <Card>
@@ -2599,6 +2649,27 @@ export function App() {
     setFastRemind(on);
     try {
       localStorage.setItem("ramadan-fasting-remind", on ? "on" : "off");
+    } catch {
+      // preference just won't persist across restarts
+    }
+  }
+
+  // Important-day alerts (the two Eids, Arafah, Ashura, the odd Qadr
+  // nights, Shabe Barat/Miraj, Miladunnabi) — native shell only,
+  // scheduled with the OS via syncNativeSchedule. Device-local
+  // preference, same pattern as the toggles above; defaults to on.
+  const [impDays, setImpDays] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("ramadan-important-days") !== "off";
+    } catch {
+      return true;
+    }
+  });
+
+  function toggleImpDays(on: boolean) {
+    setImpDays(on);
+    try {
+      localStorage.setItem("ramadan-important-days", on ? "on" : "off");
     } catch {
       // preference just won't persist across restarts
     }
@@ -2831,12 +2902,13 @@ export function App() {
       hadithEnabled: hadithNotif,
       waqtHadithEnabled: waqtHadith,
       fastingEnabled: fastRemind,
+      importantEnabled: impDays,
       alarmEnabled: user.alarmEnabled,
       alarmMinutes: user.alarmMinutes,
       fmtTime,
       bn,
     });
-  }, [user, today, tomorrow, weekDays, calendarDays, hadithNotif, waqtHadith, fastRemind]);
+  }, [user, today, tomorrow, weekDays, calendarDays, hadithNotif, waqtHadith, fastRemind, impDays]);
 
   function handleAuthed(a: AuthResult) {
     freshAuthAtRef.current = Date.now();
@@ -2958,6 +3030,8 @@ export function App() {
                 onToggleWaqtHadith={toggleWaqtHadith}
                 fastRemind={fastRemind}
                 onToggleFastRemind={toggleFastRemind}
+                impDays={impDays}
+                onToggleImpDays={toggleImpDays}
               />
             )}
           </main>

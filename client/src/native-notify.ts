@@ -16,8 +16,10 @@
 // from the days the app already knows (today, tomorrow, the coming four
 // weeks and the full Ramadan calendar when loaded) — hadith at 08:00 and
 // at Iftar−10 min, a prayer hadith at each of the five waqt starts, Sehri
-// alarm at Fajr−alarmMinutes, and special-fast reminders (evening before
-// + Fajr−45 min) for Monday/Thursday and Ayyam al-Beed days — then
+// alarm at Fajr−alarmMinutes, special-fast reminders (evening before
+// + Fajr−45 min) for Monday/Thursday and Ayyam al-Beed days, and
+// important-day alerts (three days ahead for the two Eids, evening
+// before for every occasion) — then
 // reconciles against what the OS already holds: stale entries are
 // cancelled, missing ones are added, and entries whose time or text
 // changed are replaced. It runs on every app open and whenever the
@@ -32,6 +34,7 @@ import {
 import { hadithNotification, hadithSlotsForDay, type DayLike } from "./notify";
 import { PRAYER_HADITHS, WAQTS, prayerHadithIndex } from "./prayer-hadiths";
 import { specialFastForDay, specialFastLabel } from "./fasting-days";
+import { importantDayForDay, importantAlertsFor } from "./important-days";
 
 /** True only inside the Capacitor native shell (the Android APK). */
 export function isNativeShell(): boolean {
@@ -56,13 +59,27 @@ const KIND_WAQT = [4, 5, 6, 7, 8];
 // kind 0 is the Sehri reminder on the fast day itself (Fajr − 45 min).
 const KIND_FAST_EVE = 9;
 const KIND_FAST_SEHRI = 0;
+// Important-day alerts use a two-digit packing so they can never collide
+// with the kinds above: id = epochDay * 100 + 10 + slot, keyed to the
+// EVENT day's dateISO (slot 0 = the three-days-before heads-up for the
+// two Eids, slot 1 = the evening-before reminder).
+const SPECIAL_SLOT_BASE = 10;
+
+function specialIdFor(dateISO: string, slot: number): number {
+  return epochDayOf(dateISO) * 100 + SPECIAL_SLOT_BASE + slot;
+}
 
 /** True when an OS pending-notification id is one of ours: every id we
- *  schedule is epochDay * 10 + kind (kind 0–9) for a plausible epoch day
- *  (≈ 2022–2079), so anything in that shape belongs to this app. */
+ *  schedule is epochDay * 10 + kind (kind 0–9) or, for important-day
+ *  alerts, epochDay * 100 + 10 + slot — for a plausible epoch day
+ *  (≈ 2022–2079). The two ranges are disjoint (a *100 id's day-part
+ *  under /10 is ≥ 190000, a *10 id's under /100 is ≤ 4000), so anything
+ *  in either shape belongs to this app. */
 function isOurId(id: number): boolean {
-  const day = Math.floor(id / 10);
-  return day >= 19000 && day <= 40000;
+  const day10 = Math.floor(id / 10);
+  if (day10 >= 19000 && day10 <= 40000) return true;
+  const day100 = Math.floor(id / 100);
+  return day100 >= 19000 && day100 <= 40000;
 }
 
 function epochDayOf(dateISO: string): number {
@@ -80,6 +97,7 @@ const HADITH_CHANNEL = "hadith-reminders";
 const ALARM_CHANNEL = "sehri-alarm";
 const WAQT_CHANNEL = "waqt-hadith";
 const FAST_CHANNEL = "special-fasting";
+const SPECIAL_CHANNEL = "important-days";
 
 async function ensureChannels(): Promise<void> {
   try {
@@ -111,6 +129,14 @@ async function ensureChannels(): Promise<void> {
       id: FAST_CHANNEL,
       name: "বিশেষ রোজার রিমাইন্ডার",
       description: "সোমবার, বৃহস্পতিবার ও আইয়ামে বীজের নফল রোজার আগের সন্ধ্যার ও সেহরির রিমাইন্ডার",
+      importance: 4,
+      vibration: true,
+      visibility: 1,
+    });
+    await LocalNotifications.createChannel({
+      id: SPECIAL_CHANNEL,
+      name: "গুরুত্বপূর্ণ দিনের সতর্কতা",
+      description: "ঈদ, আরাফা, আশুরা, লাইলাতুল কদর, শবে বরাত, শবে মেরাজ ও ঈদে মিলাদুন্নবীর আগাম সতর্কতা",
       importance: 4,
       vibration: true,
       visibility: 1,
@@ -218,6 +244,7 @@ export interface NativeSyncInput {
   hadithEnabled: boolean;
   waqtHadithEnabled: boolean;
   fastingEnabled: boolean;
+  importantEnabled: boolean;
   alarmEnabled: boolean;
   alarmMinutes: number;
   /** "ভোর ৫:১৯" style label for the alarm body, built by the caller. */
@@ -345,6 +372,31 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
         }
       }
     }
+    if (input.importantEnabled) {
+      // Important Islamic days (the two Eids, Arafah, Ashura, the odd
+      // Qadr nights of the last ten days of Ramadan, Shabe Barat, Shabe
+      // Miraj, Miladunnabi): a morning heads-up three days before each
+      // Eid and an evening-before reminder at 19:30 for every occasion,
+      // on their own channel and in the two-digit id space so they never
+      // clash with any slot above.
+      const ev = importantDayForDay(day);
+      if (ev) {
+        for (const a of importantAlertsFor(ev, input.bn)) {
+          const base = localMs(day.dateISO, a.time);
+          if (base === null) continue;
+          const atMs = base - a.daysBefore * 86400000;
+          if (atMs > now) {
+            out.push({
+              id: specialIdFor(day.dateISO, a.slot),
+              title: a.title,
+              body: a.body,
+              atMs,
+              channelId: SPECIAL_CHANNEL,
+            });
+          }
+        }
+      }
+    }
   }
   return out;
 }
@@ -368,7 +420,8 @@ export async function syncNativeSchedule(
     const pending = await LocalNotifications.getPending();
 
     // Cancel anything the OS holds that we no longer want (our ids only —
-    // the id arithmetic marks them: epochDay*10 + kind 0..9).
+    // the id arithmetic marks them: epochDay*10 + kind 0..9, plus the
+    // important-day epochDay*100 + 10 + slot space).
     const toCancel = pending.notifications
       .filter((p) => isOurId(p.id) && !wantedById.has(p.id))
       .map((p) => ({ id: p.id }));
