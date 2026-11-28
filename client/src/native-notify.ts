@@ -17,9 +17,10 @@
 // weeks and the full Ramadan calendar when loaded) — hadith at 08:00 and
 // at Iftar−10 min, a prayer hadith at each of the five waqt starts, Sehri
 // alarm at Fajr−alarmMinutes, special-fast reminders (evening before
-// + Fajr−45 min) for Monday/Thursday and Ayyam al-Beed days, and
+// + Fajr−45 min) for Monday/Thursday and Ayyam al-Beed days,
 // important-day alerts (three days ahead for the two Eids, evening
-// before for every occasion) — then
+// before for every occasion), and the lock-screen 99-names card (one
+// silent name card per interval slot for the next 48 hours) — then
 // reconciles against what the OS already holds: stale entries are
 // cancelled, missing ones are added, and entries whose time or text
 // changed are replaced. It runs on every app open and whenever the
@@ -35,6 +36,11 @@ import { hadithNotification, hadithSlotsForDay, type DayLike } from "./notify";
 import { PRAYER_HADITHS, WAQTS, prayerHadithIndex } from "./prayer-hadiths";
 import { specialFastForDay, specialFastLabel } from "./fasting-days";
 import { importantDayForDay, importantAlertsFor } from "./important-days";
+import {
+  isLockNameId,
+  planLockNameSlots,
+  type LockNameAnchor,
+} from "./lock-names";
 
 /** True only inside the Capacitor native shell (the Android APK). */
 export function isNativeShell(): boolean {
@@ -74,12 +80,15 @@ function specialIdFor(dateISO: string, slot: number): number {
  *  alerts, epochDay * 100 + 10 + slot — for a plausible epoch day
  *  (≈ 2022–2079). The two ranges are disjoint (a *100 id's day-part
  *  under /10 is ≥ 190000, a *10 id's under /100 is ≤ 4000), so anything
- *  in either shape belongs to this app. */
+ *  in either shape belongs to this app. Lock-screen name cards use a
+ *  third, again disjoint, packing: epochMinute * 10 + 7 (see
+ *  lock-names.ts). */
 function isOurId(id: number): boolean {
   const day10 = Math.floor(id / 10);
   if (day10 >= 19000 && day10 <= 40000) return true;
   const day100 = Math.floor(id / 100);
-  return day100 >= 19000 && day100 <= 40000;
+  if (day100 >= 19000 && day100 <= 40000) return true;
+  return isLockNameId(id);
 }
 
 function epochDayOf(dateISO: string): number {
@@ -98,6 +107,10 @@ const ALARM_CHANNEL = "sehri-alarm";
 const WAQT_CHANNEL = "waqt-hadith";
 const FAST_CHANNEL = "special-fasting";
 const SPECIAL_CHANNEL = "important-days";
+// Lock-screen 99-names card: silent (low importance, no vibration, no
+// sound) but with public lock-screen visibility, so exactly one name
+// card rests on the lock screen and is replaced at each interval.
+const LOCKNAMES_CHANNEL = "lock-names";
 
 async function ensureChannels(): Promise<void> {
   try {
@@ -139,6 +152,14 @@ async function ensureChannels(): Promise<void> {
       description: "ঈদ, আরাফা, আশুরা, লাইলাতুল কদর, শবে বরাত, শবে মেরাজ ও ঈদে মিলাদুন্নবীর আগাম সতর্কতা",
       importance: 4,
       vibration: true,
+      visibility: 1,
+    });
+    await LocalNotifications.createChannel({
+      id: LOCKNAMES_CHANNEL,
+      name: "লক স্ক্রিনে ৯৯ নাম",
+      description: "লক স্ক্রিনে আল্লাহর ৯৯ নামের একটি করে বাংলা নাম — শব্দ ছাড়াই নির্দিষ্ট ব্যবধানে বদলায়",
+      importance: 2,
+      vibration: false,
       visibility: 1,
     });
   } catch {
@@ -247,6 +268,11 @@ export interface NativeSyncInput {
   importantEnabled: boolean;
   alarmEnabled: boolean;
   alarmMinutes: number;
+  /** Lock-screen 99-names card (silent notification, one name at a
+   *  time, changing on its own — see lock-names.ts). */
+  lockNamesEnabled: boolean;
+  /** Minutes between name changes: 15, 30 or 60. */
+  lockNamesIntervalMin: number;
   /** "ভোর ৫:১৯" style label for the alarm body, built by the caller. */
   fmtTime: (hhmm: string) => string;
   /** Bengali digits for the alarm body, built by the caller. */
@@ -259,6 +285,40 @@ interface Wanted {
   body: string;
   atMs: number;
   channelId: string;
+  /** Android notification group key (lock-name cards group together
+   *  in the shade instead of piling up as separate entries). */
+  group?: string;
+}
+
+// ---------- lock-screen 99-names sequence state ----------
+// The (slot, index) anchor lives on the device so the 1→99 sequence
+// continues where it left off across app opens and phone restarts.
+const LOCK_NAMES_SEQ_KEY = "ramadan-lock-names-seq";
+
+function loadLockNameAnchor(): LockNameAnchor | null {
+  try {
+    const raw = localStorage.getItem(LOCK_NAMES_SEQ_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw) as Partial<LockNameAnchor>;
+    if (
+      typeof p.idx === "number" &&
+      typeof p.slot === "number" &&
+      typeof p.intervalMin === "number"
+    ) {
+      return { idx: p.idx, slot: p.slot, intervalMin: p.intervalMin };
+    }
+  } catch {
+    // unreadable state — the sequence simply restarts
+  }
+  return null;
+}
+
+function saveLockNameAnchor(a: LockNameAnchor): void {
+  try {
+    localStorage.setItem(LOCK_NAMES_SEQ_KEY, JSON.stringify(a));
+  } catch {
+    // state just won't persist across restarts
+  }
 }
 
 /** Dhaka-local wall time ("HH:MM" on dateISO) as epoch ms (Dhaka = UTC+6). */
@@ -398,6 +458,31 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
       }
     }
   }
+  if (input.lockNamesEnabled) {
+    // Lock-screen 99-names card: one silent notification per interval
+    // slot for the next 48 hours, each carrying just one Bangla name
+    // ("❤️ আর-রাহমান"). The slots are time-based (not day-based), so
+    // they are planned here after the day loop; the persisted anchor
+    // keeps the 1→99→1 sequence continuous across syncs. All cards
+    // share one Android group so the shade shows them grouped, not as
+    // a long pile.
+    const plan = planLockNameSlots(
+      now,
+      input.lockNamesIntervalMin,
+      loadLockNameAnchor(),
+    );
+    saveLockNameAnchor(plan.anchor);
+    for (const s of plan.slots) {
+      out.push({
+        id: s.id,
+        title: `❤️ ${s.nameBn}`,
+        body: "আল্লাহর ৯৯ নাম",
+        atMs: s.atMs,
+        channelId: LOCKNAMES_CHANNEL,
+        group: LOCKNAMES_CHANNEL,
+      });
+    }
+  }
   return out;
 }
 
@@ -438,6 +523,7 @@ export async function syncNativeSchedule(
       title: w.title,
       body: w.body,
       channelId: w.channelId,
+      ...(w.group ? { group: w.group } : {}),
       schedule: { at: new Date(w.atMs), allowWhileIdle: true },
     }));
     if (toSchedule.length > 0) {
