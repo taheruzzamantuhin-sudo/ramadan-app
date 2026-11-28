@@ -488,15 +488,15 @@ function TabBar({ tab, setTab }: { tab: TabId; setTab: (t: TabId) => void }) {
             aria-label={t.label}
             aria-current={tab === t.id ? "page" : undefined}
             onClick={() => setTab(t.id)}
-            className={`relative flex flex-col items-center gap-0.5 py-2 text-[0.72rem] font-semibold ${
+            className={`relative flex flex-col items-center gap-1 pb-2 pt-2.5 text-[0.72rem] font-semibold transition-colors ${
               tab === t.id ? "text-[var(--accent)]" : "text-[var(--dim)]"
             }`}
           >
             {tab === t.id && (
-              <span aria-hidden="true" className="absolute inset-x-4 top-0 h-0.5 rounded-full bg-[var(--gold)]" />
+              <span aria-hidden="true" className="absolute inset-x-3 top-0 h-[3px] rounded-full bg-[var(--gold)] shadow-[0_0_8px_rgba(201,162,39,0.7)]" />
             )}
-            <span className={`flex h-8 w-10 items-center justify-center rounded-full ${tab === t.id ? "tab-pill-active" : ""}`}>
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <span className={`flex h-10 w-10 items-center justify-center rounded-2xl transition-all duration-200 ${tab === t.id ? "tab-pill-active scale-105" : "tab-pill-idle"}`}>
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d={t.path} />
               </svg>
             </span>
@@ -1038,13 +1038,16 @@ function DayScheduleDetail({ day }: { day: DayInfo }) {
   const t = day.timings;
   const qadrNight = day.hijriDay >= 21 && day.hijriDay % 2 === 1;
   const ashra = ashraOfDay(day.hijriDay);
-  const rows: { name: string; time: string; strong?: boolean }[] = [
+  // আসর ও ইফতার-এর নাম লম্বা ("আসর (হানাফি)", "ইফতার (মাগরিব)") — আধা
+  // প্রস্থের ঘরে সময়সহ বসালে লেখা কার্ডের ডান ধার ছাড়িয়ে বাইরে বেরিয়ে
+  // যেত, তাই এই দুটি সারি পুরো প্রস্থ জুড়ে (wide) নিজের আলাদা সারিতে থাকে।
+  const rows: { name: string; time: string; strong?: boolean; wide?: boolean }[] = [
     { name: "সেহরি শেষ", time: t.fajr, strong: true },
     { name: "ফজর", time: t.fajr, strong: true },
     { name: "সূর্যোদয়", time: t.sunrise },
     { name: "যোহর", time: t.dhuhr },
-    { name: "আসর (হানাফি)", time: t.asr },
-    { name: "ইফতার (মাগরিব)", time: t.maghrib, strong: true },
+    { name: "আসর (হানাফি)", time: t.asr, wide: true },
+    { name: "ইফতার (মাগরিব)", time: t.maghrib, strong: true, wide: true },
     { name: "ইশা", time: t.isha },
   ];
   return (
@@ -1058,9 +1061,9 @@ function DayScheduleDetail({ day }: { day: DayInfo }) {
       </p>
       <ul className="mt-2 grid grid-cols-2 gap-x-3 gap-y-0.5">
         {rows.map((r) => (
-          <li key={r.name} className={`flex items-baseline justify-between gap-1 border-b border-[var(--border)]/60 py-1 text-sm leading-snug ${r.strong ? "font-bold text-[var(--accent)]" : ""}`}>
-            <span className="whitespace-nowrap">{r.name}</span>
-            <span className="whitespace-nowrap tabular-nums">{fmtTime(r.time)}</span>
+          <li key={r.name} className={`flex min-w-0 items-baseline justify-between gap-1 border-b border-[var(--border)]/60 py-1 text-sm leading-snug ${r.wide ? "col-span-2" : ""} ${r.strong ? "font-bold text-[var(--accent)]" : ""}`}>
+            <span className="min-w-0">{r.name}</span>
+            <span className="shrink-0 whitespace-nowrap tabular-nums">{fmtTime(r.time)}</span>
           </li>
         ))}
       </ul>
@@ -1115,9 +1118,10 @@ function CalendarTab({ user, calendar, todayISO }: { user: User; calendar?: DayI
     const vh = window.innerHeight;
     const width = Math.max(280, Math.min(anchor.width, vw - 24));
     const left = Math.max(12, Math.min(anchor.left, vw - width - 12));
-    // The detail is laid out compactly (two-column grid, tight rows) so the
-    // whole schedule fits on one screen — the popup never scrolls inside.
-    const estHeight = 250;
+    // The detail is laid out compactly (two-column grid, tight rows, with
+    // the two long-named rows spanning full width) so the whole schedule
+    // fits on one screen — the popup never scrolls inside.
+    const estHeight = 292;
     if (anchor.top - 8 >= estHeight) {
       popupStyle = { left, width, bottom: vh - anchor.top + 8 };
     } else {
@@ -2587,7 +2591,7 @@ function NotificationCard({
 
 function SettingsTab({
   user, token, onLogout, hadithNotif, onToggleHadithNotif, waqtHadith, onToggleWaqtHadith,
-  fastRemind, onToggleFastRemind, impDays, onToggleImpDays,
+  fastRemind, onToggleFastRemind, impDays, onToggleImpDays, darkMode, onToggleDarkMode,
 }: {
   user: User;
   token: string;
@@ -2600,6 +2604,8 @@ function SettingsTab({
   onToggleFastRemind: (on: boolean) => void;
   impDays: boolean;
   onToggleImpDays: (on: boolean) => void;
+  darkMode: boolean;
+  onToggleDarkMode: (on: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(user.name);
@@ -2672,6 +2678,23 @@ function SettingsTab({
             </button>
           ))}
         </div>
+      </Card>
+
+      <Card>
+        <SectionTitle>ডার্ক মোড</SectionTitle>
+        <label className="mt-3 flex cursor-pointer items-center gap-3">
+          <input
+            type="checkbox"
+            checked={darkMode}
+            onChange={(e) => onToggleDarkMode(e.target.checked)}
+            className="h-6 w-6 shrink-0 accent-[#0b3d2e]"
+            aria-label="ডার্ক মোড"
+          />
+          <span className="font-medium">ডার্ক মোড চালু রাখুন</span>
+        </label>
+        <p className="mt-1 pl-9 text-sm leading-relaxed text-[var(--dim)]">
+          চালু করলে পুরো অ্যাপ গাঢ় সবুজ-কালো প্রো রূপ নেবে — রাতে বা কম আলোতে পড়তে আরাম। পছন্দটি এই ফোনেই সেভ থাকবে।
+        </p>
       </Card>
 
       <NotificationCard
@@ -2878,6 +2901,35 @@ export function App() {
     setImpDays(on);
     try {
       localStorage.setItem("ramadan-important-days", on ? "on" : "off");
+    } catch {
+      // preference just won't persist across restarts
+    }
+  }
+
+  // Dark mode — device-local preference, same pattern as the toggles
+  // above. With no saved choice yet, the phone's own dark/light setting
+  // decides (the behaviour the app always had). The choice is applied as
+  // a data-theme attribute on <html>, which theme.css keys the whole
+  // palette off; index.html sets it before first paint to avoid a flash.
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("ramadan-dark-mode");
+      if (saved === "on") return true;
+      if (saved === "off") return false;
+      return window.matchMedia("(prefers-color-scheme: dark)").matches;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? "dark" : "light";
+  }, [darkMode]);
+
+  function toggleDarkMode(on: boolean) {
+    setDarkMode(on);
+    try {
+      localStorage.setItem("ramadan-dark-mode", on ? "on" : "off");
     } catch {
       // preference just won't persist across restarts
     }
@@ -3246,6 +3298,8 @@ export function App() {
                 onToggleFastRemind={toggleFastRemind}
                 impDays={impDays}
                 onToggleImpDays={toggleImpDays}
+                darkMode={darkMode}
+                onToggleDarkMode={toggleDarkMode}
               />
             )}
           </main>

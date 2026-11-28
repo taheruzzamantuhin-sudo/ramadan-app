@@ -8,6 +8,20 @@
          lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
     <title>আমলখাতা</title>
+    <!-- Paint the saved theme (Settings → ডার্ক মোড) before the first
+         frame so the app never flashes the wrong mode on open. Falls
+         back to the phone's own dark/light setting when the user has
+         not chosen inside the app yet. -->
+    <script>
+      try {
+        var savedTheme = localStorage.getItem("ramadan-dark-mode");
+        var darkTheme =
+          savedTheme === "on" ||
+          (savedTheme === null &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = darkTheme ? "dark" : "light";
+      } catch (e) {}
+    </script>
     <script src="./src/main.tsx" type="module"></script>
   </head>
   <body>
