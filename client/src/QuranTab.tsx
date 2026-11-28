@@ -1,6 +1,8 @@
 // আল-কুরআন ট্যাব — পারা ও সূরা অনুযায়ী তিলাওয়াত পাঠ, আয়াতভিত্তিক
-// অডিও, বাংলা অর্থ ও উচ্চারণসহ। সূরার অডিও অ্যাপে বান্ডল করা (অফলাইন),
-// পারার অডিও স্ট্রিমিং। ডেটা ও অডিও লজিক: ./quran.ts
+// অডিও, বাংলা অর্থ ও উচ্চারণসহ। অডিও ডুয়াল: নেট থাকলে CDN থেকে
+// পরিষ্কার স্ট্রিম (64 kbps), না থাকলে/ব্যর্থ হলে অ্যাপে বান্ডল করা
+// Opus — নিজে থেকে বদলে যায়। শেষ-পড়া বুকমার্ক ও প্রিয় আয়াত
+// ডিভাইসেই থাকে (./quran-marks.ts)। ডেটা ও অডিও লজিক: ./quran.ts
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KHATAM_PLAN } from "./content";
@@ -13,6 +15,15 @@ import {
   type ParaAyah,
   type SurahMeta,
 } from "./quran";
+import {
+  isFav,
+  readFavs,
+  readLastRead,
+  saveLastRead,
+  toggleFav,
+  type FavAyah,
+  type LastRead,
+} from "./quran-marks";
 
 // ---------- helpers ----------
 
@@ -30,7 +41,8 @@ function surahMeta(n: number): SurahMeta | undefined {
 type View =
   | { kind: "list" }
   | { kind: "surah"; n: number }
-  | { kind: "para"; para: number };
+  | { kind: "para"; para: number }
+  | { kind: "favs" };
 
 interface Reading {
   ayahs: ParaAyah[];
@@ -88,10 +100,27 @@ export default function QuranTab({
   const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>(null);
   const [paused, setPaused] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+  // কোন উৎস থেকে বাজছে: অনলাইন স্ট্রিম নাকি অ্যাপের বান্ডল অডিও
+  const [audioSource, setAudioSource] = useState<"online" | "offline" | null>(
+    null,
+  );
+  const streamActiveRef = useRef(false);
+  const fallbackForRef = useRef(-1);
   const nowPlayingRef = useRef<NowPlaying | null>(null);
   const queueRef = useRef<ParaAyah[]>([]);
   const playTokenRef = useRef(0);
   const ayahRefs = useRef(new Map<number, HTMLElement>());
+
+  // ----- বুকমার্ক: শেষ-পড়া ও প্রিয় আয়াত (ডিভাইসে সংরক্ষিত) -----
+  const [lastRead, setLastRead] = useState<LastRead | null>(() =>
+    readLastRead(),
+  );
+  const [favs, setFavs] = useState<FavAyah[]>(() => readFavs());
+  // তালিকা/শেষ-পড়া থেকে লাফ দিয়ে এলে এই আয়াতে স্ক্রল + হাইলাইট হবে
+  const [jumpG, setJumpG] = useState<number | null>(null);
+  const [highlightG, setHighlightG] = useState<number | null>(null);
+  // প্রিয় তালিকার পৃষ্ঠায় দেখানোর জন্য লোড করা আয়াত-পাঠ (g → আয়াত)
+  const [favTexts, setFavTexts] = useState<Map<number, ParaAyah>>(new Map());
 
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -115,7 +144,7 @@ export default function QuranTab({
 
   // ----- load reading data -----
   useEffect(() => {
-    if (view.kind === "list") return;
+    if (view.kind === "list" || view.kind === "favs") return;
     let cancelled = false;
     setLoading(true);
     setLoadError(false);
@@ -147,6 +176,88 @@ export default function QuranTab({
     };
   }, [view, reloadKey]);
 
+  // ----- বুকমার্ক হেল্পার -----
+
+  /** বর্তমান ভিউ অনুযায়ী শেষ-পড়া অবস্থান সংরক্ষণ করে। */
+  function markRead(ayah: ParaAyah) {
+    const v = viewRef.current;
+    if (v.kind !== "surah" && v.kind !== "para") return;
+    const mark: Omit<LastRead, "at"> = {
+      kind: v.kind,
+      n: v.kind === "surah" ? v.n : v.para,
+      g: ayah.g,
+      surah: ayah.surah,
+      i: ayah.i,
+    };
+    saveLastRead(mark);
+    setLastRead({ ...mark, at: Date.now() });
+  }
+
+  /** সূরা/পারা খুলে নির্দিষ্ট আয়াতে স্ক্রল করে হাইলাইট করে। */
+  function jumpTo(kind: "surah" | "para", n: number, g: number) {
+    stopAudio();
+    setAudioError(null);
+    setJumpG(g);
+    setView(kind === "surah" ? { kind: "surah", n } : { kind: "para", para: n });
+  }
+
+  function onToggleFav(ayah: { g: number; surah: number; i: number }) {
+    setFavs((prev) =>
+      toggleFav(prev, { g: ayah.g, surah: ayah.surah, i: ayah.i }),
+    );
+  }
+
+  // লাফ দিয়ে এলে: ডেটা লোড শেষে ওই আয়াতে স্ক্রল + হাইলাইট + ফোকাস অবস্থান
+  useEffect(() => {
+    if (!reading || jumpG == null) return;
+    const idx = reading.ayahs.findIndex((a) => a.g === jumpG);
+    if (idx < 0) return;
+    setFocusIdx(idx);
+    setHighlightG(jumpG);
+    setJumpG(null);
+    const t = setTimeout(() => {
+      ayahRefs.current
+        .get(jumpG)
+        ?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 120);
+    const t2 = setTimeout(() => setHighlightG(null), 4000);
+    return () => {
+      clearTimeout(t);
+      clearTimeout(t2);
+    };
+  }, [reading, jumpG]);
+
+  // তালিকা-ভিউতে স্ক্রল করার সময় মাঝখান দিয়ে যাওয়া আয়াতটাই শেষ-পড়া
+  useEffect(() => {
+    if (!reading || focus) return;
+    if (view.kind !== "surah" && view.kind !== "para") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          const g = Number((e.target as HTMLElement).dataset.g);
+          const ayah = reading.ayahs.find((a) => a.g === g);
+          if (ayah) markRead(ayah);
+        }
+      },
+      { rootMargin: "-40% 0px -55% 0px" },
+    );
+    ayahRefs.current.forEach((el, g) => {
+      el.dataset.g = String(g);
+      io.observe(el);
+    });
+    return () => io.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reading, focus, view]);
+
+  // ফোকাস মোডে দেখানো আয়াত বদলালেই শেষ-পড়া হালনাগাদ
+  useEffect(() => {
+    if (!reading || !focus) return;
+    const ayah = reading.ayahs[focusIdx];
+    if (ayah) markRead(ayah);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusIdx, focus, reading]);
+
   // ----- audio control -----
 
   function stopAudio() {
@@ -159,6 +270,36 @@ export default function QuranTab({
     }
     setNowPlaying(null);
     setPaused(false);
+    setAudioSource(null);
+    streamActiveRef.current = false;
+  }
+
+  /**
+   * একটি আয়াত নির্দিষ্ট উৎস থেকে চালায়। ডুয়াল সিস্টেম: নেট থাকলে
+   * প্রথমে CDN স্ট্রিম (পরিষ্কার 64 kbps); স্ট্রিম চালু না হলে নিজে
+   * থেকে অ্যাপের বান্ডল Opus-এ ফলব্যাক। নেট না থাকলে সরাসরি বান্ডল।
+   */
+  async function startSource(
+    ayah: ParaAyah,
+    source: "online" | "offline",
+    token: number,
+  ) {
+    const audio = audioRef.current;
+    if (!audio) return;
+    streamActiveRef.current = source === "online";
+    setAudioSource(source);
+    audio.src = source === "online" ? audioUrl(ayah.g) : bundledAudioUrl(ayah.g);
+    try {
+      await audio.play();
+    } catch {
+      if (token !== playTokenRef.current) return;
+      if (source === "online") {
+        fallbackForRef.current = ayah.g;
+        await startSource(ayah, "offline", token);
+      } else {
+        setAudioError(AUDIO_ERROR_TEXT);
+      }
+    }
   }
 
   async function playAt(index: number) {
@@ -169,19 +310,13 @@ export default function QuranTab({
     setNowPlaying({ index, ayah });
     setFocusIdx(index);
     setPaused(false);
-    const audio = audioRef.current;
-    if (!audio) return;
-    // সূরা অনুযায়ী শুনলে অ্যাপে বান্ডল করা লোকাল অডিও (অফলাইন);
-    // পারা অনুযায়ী শুনলে আগের মতোই CDN থেকে স্ট্রিম।
-    audio.src =
-      viewRef.current.kind === "surah"
-        ? bundledAudioUrl(ayah.g)
-        : audioUrl(ayah.g);
-    try {
-      await audio.play();
-    } catch {
-      if (token === playTokenRef.current) setAudioError(AUDIO_ERROR_TEXT);
-    }
+    markRead(ayah);
+    fallbackForRef.current = -1;
+    // navigator.onLine false হলে সরাসরি বান্ডল; true হলেও স্ট্রিম
+    // ব্যর্থ হলে startSource নিজে ফলব্যাক করে।
+    const online =
+      typeof navigator === "undefined" || navigator.onLine !== false;
+    await startSource(ayah, online ? "online" : "offline", token);
   }
 
   function toggleAyah(index: number, ayah: ParaAyah) {
@@ -241,7 +376,20 @@ export default function QuranTab({
   }
 
   function handleAudioError() {
-    if (nowPlayingRef.current) setAudioError(AUDIO_ERROR_TEXT);
+    const current = nowPlayingRef.current;
+    if (!current) return;
+    // স্ট্রিম লোড/চলতে গিয়ে ব্যর্থ হলে একই আয়াতের বান্ডল অডিওতে
+    // নিজে থেকে বদলে যায় (একবারই — লুপ এড়াতে)।
+    if (
+      streamActiveRef.current &&
+      fallbackForRef.current !== current.ayah.g
+    ) {
+      fallbackForRef.current = current.ayah.g;
+      const token = ++playTokenRef.current;
+      void startSource(current.ayah, "offline", token);
+      return;
+    }
+    setAudioError(AUDIO_ERROR_TEXT);
   }
 
   // চলমান আয়াতের কার্ড স্ক্রিনের মাঝখানে আনা
@@ -257,6 +405,31 @@ export default function QuranTab({
     setAudioError(null);
     setView({ kind: "list" });
   }
+
+  // প্রিয় তালিকা খুললে প্রতিটি প্রিয় আয়াতের পাঠ লোড করে রাখে
+  const favsOpen = view.kind === "favs";
+  useEffect(() => {
+    if (!favsOpen) return;
+    let cancelled = false;
+    (async () => {
+      const map = new Map<number, ParaAyah>();
+      const surahs = [...new Set(favs.map((f) => f.surah))];
+      for (const s of surahs) {
+        try {
+          const data = await loadSurah(s);
+          for (const a of data.ayahs) {
+            if (favs.some((f) => f.g === a.g)) map.set(a.g, { ...a, surah: s });
+          }
+        } catch {
+          // ওই সূরা লোড না হলে শুধু নম্বর দেখা যাবে
+        }
+      }
+      if (!cancelled) setFavTexts(map);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [favsOpen, favs]);
 
   // ----- list filtering -----
 
@@ -301,6 +474,107 @@ export default function QuranTab({
       </button>
     </div>
   );
+
+  // ----- প্রিয় আয়াতের পৃষ্ঠা -----
+
+  if (view.kind === "favs") {
+    return (
+      <div aria-hidden={!visible} style={visible ? undefined : { display: "none" }}>
+        <audio
+          ref={audioRef}
+          preload="none"
+          onEnded={handleEnded}
+          onError={handleAudioError}
+          onPlay={() => setPaused(false)}
+          onPause={() => setPaused(true)}
+          className="hidden"
+        />
+        <div className="mb-4 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setView({ kind: "list" })}
+            className="flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold text-[var(--accent)] shadow-sm transition hover:bg-[var(--sage)]"
+          >
+            ← তালিকা
+          </button>
+        </div>
+
+        <div className="hero-band mb-5 rounded-2xl p-5 text-white shadow-md">
+          <h2 className="font-display-bn text-2xl font-bold leading-snug">
+            ⭐ প্রিয় আয়াত
+          </h2>
+          <p className="mt-1 text-sm text-white/80">
+            {favs.length > 0
+              ? `মোট ${bn(favs.length)}টি আয়াত প্রিয় করা আছে — যেকোনোটিতে ছুঁলেই সেখানে নিয়ে যাবে।`
+              : "পড়ার সময় আয়াতের পাশের ☆ চাপলেই আয়াত এখানে জমা হবে।"}
+          </p>
+        </div>
+
+        {favs.length === 0 ? (
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center shadow-sm">
+            <p className="text-base font-semibold text-[var(--text)]">
+              এখনো কোনো প্রিয় আয়াত নেই
+            </p>
+            <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+              সূরা বা পারা পড়তে গিয়ে যে আয়াতটি মনে ধরবে, তার পাশের ☆
+              চাপুন — আয়াতটি এখানে থেকে যাবে।
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {favs.map((f) => {
+              const meta = surahMeta(f.surah);
+              const text = favTexts.get(f.g);
+              return (
+                <article
+                  key={f.g}
+                  className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm"
+                >
+                  <div className="mb-3 flex items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-sm font-bold text-[#0b3d2e] shadow-sm">
+                      {bn(f.i)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-bold text-[var(--text)]">
+                      সূরা {meta?.bn ?? bn(f.surah)} • আয়াত {bn(f.i)}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="প্রিয় থেকে তুলুন"
+                      onClick={() => onToggleFav(f)}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-base text-[#0b3d2e] shadow-sm transition"
+                    >
+                      ⭐
+                    </button>
+                  </div>
+                  {text && (
+                    <>
+                      <p
+                        dir="rtl"
+                        lang="ar"
+                        className="font-quran text-right text-[1.5rem] leading-loose text-[var(--text)]"
+                      >
+                        {text.ar}
+                      </p>
+                      <p className="mt-2 leading-relaxed text-[var(--text)]">
+                        {text.bn}
+                      </p>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => jumpTo("surah", f.surah, f.g)}
+                    className="mt-4 w-full rounded-full bg-[var(--accent)] px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:brightness-110"
+                  >
+                    এই আয়াতে যান →
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // ----- reading page -----
 
@@ -442,7 +716,7 @@ export default function QuranTab({
                       else ayahRefs.current.delete(ayah.g);
                     }}
                     className={`rounded-2xl border bg-[var(--surface)] p-5 shadow-sm transition ${
-                      active
+                      active || highlightG === ayah.g
                         ? "border-transparent ring-2 ring-[var(--gold)]"
                         : "border-[var(--border)]"
                     }`}
@@ -459,12 +733,29 @@ export default function QuranTab({
                       <button
                         type="button"
                         aria-label={
+                          isFav(favs, ayah.g)
+                            ? `আয়াত ${bn(ayah.i)} প্রিয় থেকে তুলুন`
+                            : `আয়াত ${bn(ayah.i)} প্রিয় করুন`
+                        }
+                        aria-pressed={isFav(favs, ayah.g)}
+                        onClick={() => onToggleFav(ayah)}
+                        className={`ml-auto flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base shadow-sm transition ${
+                          isFav(favs, ayah.g)
+                            ? "bg-[var(--gold)] text-[#0b3d2e]"
+                            : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:bg-[var(--sage)]"
+                        }`}
+                      >
+                        {isFav(favs, ayah.g) ? "⭐" : "☆"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={
                           active && !paused
                             ? `আয়াত ${bn(ayah.i)} থামান`
                             : `আয়াত ${bn(ayah.i)} শুনুন`
                         }
                         onClick={() => toggleAyah(idx, ayah)}
-                        className={`ml-auto flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base shadow-sm transition ${
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base shadow-sm transition ${
                           active
                             ? "bg-[var(--accent)] text-white"
                             : "border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)] hover:bg-[var(--sage)]"
@@ -494,14 +785,14 @@ export default function QuranTab({
 
             {showParaNote && (
               <p className="px-2 pt-2 text-center text-xs leading-relaxed text-[var(--dim)]">
-                পারা অনুযায়ী শুনতে ইন্টারনেট লাগবে — সূরা অনুযায়ী শুনলে
-                অ্যাপের ভেতরের অডিও থেকে ইন্টারনেট ছাড়াই চলবে।
+                নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
+                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
               </p>
             )}
             {showSurahNote && (
               <p className="px-2 pt-2 text-center text-xs leading-relaxed text-[var(--dim)]">
-                এই সূরার তিলাওয়াত অ্যাপের ভেতরেই আছে — ইন্টারনেট ছাড়াই
-                শোনা যাবে।
+                নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
+                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
               </p>
             )}
           </div>
@@ -537,6 +828,23 @@ export default function QuranTab({
                       {paused ? "⏸ থেমে আছে" : "▶ চলছে"}
                     </span>
                   )}
+                  <button
+                    type="button"
+                    aria-label={
+                      isFav(favs, ayah.g)
+                        ? "প্রিয় থেকে তুলুন"
+                        : "এই আয়াত প্রিয় করুন"
+                    }
+                    aria-pressed={isFav(favs, ayah.g)}
+                    onClick={() => onToggleFav(ayah)}
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-base shadow-sm transition ${
+                      isFav(favs, ayah.g)
+                        ? "bg-[var(--gold)] text-[#0b3d2e]"
+                        : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] hover:bg-[var(--sage)]"
+                    }`}
+                  >
+                    {isFav(favs, ayah.g) ? "⭐" : "☆"}
+                  </button>
                 </div>
                 <p
                   dir="rtl"
@@ -587,14 +895,14 @@ export default function QuranTab({
               </article>
               {showParaNote && (
                 <p className="px-2 pt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
-                  পারা অনুযায়ী শুনতে ইন্টারনেট লাগবে — সূরা অনুযায়ী শুনলে
-                  অ্যাপের ভেতরের অডিও থেকে ইন্টারনেট ছাড়াই চলবে।
+                  নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
+                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
                 </p>
               )}
               {showSurahNote && (
                 <p className="px-2 pt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
-                  এই সূরার তিলাওয়াত অ্যাপের ভেতরেই আছে — ইন্টারনেট ছাড়াই
-                  শোনা যাবে।
+                  নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
+                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
                 </p>
               )}
             </div>
@@ -624,6 +932,13 @@ export default function QuranTab({
                 >
                   সূরা {surahMeta(nowPlaying.ayah.surah)?.bn ?? bn(nowPlaying.ayah.surah)}
                   {" • "}আয়াত {bn(nowPlaying.ayah.i)}
+                  {audioSource && (
+                    <span className="block truncate text-xs font-normal text-white/70">
+                      {audioSource === "online"
+                        ? "🌐 অনলাইন তিলাওয়াত"
+                        : "📱 অ্যাপের অডিও (অফলাইন)"}
+                    </span>
+                  )}
                   {audioError && (
                     <span className="block truncate text-xs font-normal text-red-200">
                       {audioError}
@@ -675,6 +990,60 @@ export default function QuranTab({
         <p className="mt-2 rounded-xl bg-black/20 px-3 py-2 text-xs leading-relaxed text-white/80">
           উচ্চারণ সহায়ক মাত্র — মূল আরবি পাঠই প্রামাণ্য।
         </p>
+      </div>
+
+      {/* শেষ-পড়া বুকমার্ক ও প্রিয় আয়াত */}
+      <div className="mb-5 space-y-3">
+        {lastRead && (
+          <div className="flex items-center gap-3 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] p-4 shadow-sm">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-lg shadow-sm">
+              📖
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold text-[var(--text)]">
+                শেষ পড়া:{" "}
+                {lastRead.kind === "surah"
+                  ? `সূরা ${surahMeta(lastRead.n)?.bn ?? bn(lastRead.n)}`
+                  : `পারা ${bn(lastRead.n)} (সূরা ${surahMeta(lastRead.surah)?.bn ?? bn(lastRead.surah)})`}
+                , আয়াত {bn(lastRead.i)}
+              </span>
+              <span className="mt-0.5 block text-xs text-[var(--dim)]">
+                যেখানে থেমেছিলেন, ঠিক সেখান থেকে আবার শুরু করুন।
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                jumpTo(lastRead.kind, lastRead.n, lastRead.g)
+              }
+              className="shrink-0 rounded-full bg-[var(--gold)] px-4 py-2.5 text-sm font-bold text-[#0b3d2e] shadow-sm transition hover:brightness-105"
+            >
+              চালিয়ে যান →
+            </button>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => setView({ kind: "favs" })}
+          className="flex w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left shadow-sm transition hover:shadow"
+        >
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-lg shadow-sm">
+            ⭐
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-base font-bold text-[var(--text)]">
+              প্রিয় আয়াত
+            </span>
+            <span className="mt-0.5 block text-sm text-[var(--dim)]">
+              {favs.length > 0
+                ? `${bn(favs.length)}টি আয়াত প্রিয় করা আছে`
+                : "পড়ার সময় ☆ দিয়ে প্রিয় করে রাখুন"}
+            </span>
+          </span>
+          <span aria-hidden="true" className="shrink-0 text-lg text-[var(--gold)]">
+            →
+          </span>
+        </button>
       </div>
 
       {/* mode toggle */}
@@ -762,8 +1131,8 @@ export default function QuranTab({
           )}
 
           <p className="px-2 pt-4 text-center text-xs leading-relaxed text-[var(--dim)]">
-            সব সূরার তিলাওয়াত অ্যাপের ভেতরেই আছে — ডাউনলোড ছাড়াই
-            ইন্টারনেট ছাড়া শোনা যাবে।
+            নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
+            অ্যাপের ভেতরের অডিও নিজে থেকে চলবে — ডাউনলোড লাগবে না।
           </p>
         </div>
       )}
