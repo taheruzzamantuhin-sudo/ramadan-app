@@ -8,7 +8,7 @@
     "build": "bun run build:server && bun run build:client",
     "build:server": "cd server && bun build ./src/actions.ts --target=bun --outfile=./dist/actions.js",
     "build:client": "bun ./client/build.mjs && bun ./scripts/bundle-hero-images.mjs && bun ./scripts/bundle-asmaul-audio.mjs && bun ./scripts/bundle-quran-audio.mjs",
-    "capacitor:sync:after": "node ./scripts/ensure-android-permissions.mjs"
+    "capacitor:sync:after": "node ./scripts/ensure-android-permissions.mjs && node ./scripts/ensure-lock-wallpaper.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.3",

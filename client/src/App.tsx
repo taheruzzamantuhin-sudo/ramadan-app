@@ -39,6 +39,13 @@ import { EVENING_ADHKAR, MORNING_ADHKAR, type AdhkarItem } from "./adhkar";
 import { specialFastForDay, specialFastLabel } from "./fasting-days";
 import { importantDayForDay, importantDayLabel } from "./important-days";
 import { ASMAUL_HUSNA, ASMAUL_OFFLINE_URL, ASMAUL_ONLINE_URL } from "./asmaul-husna";
+import {
+  loadLockWallState,
+  openLockWallPicker,
+  removeLockWallPhoto,
+  saveLockWallEnabled,
+  saveLockWallPhoto,
+} from "./lock-wallpaper";
 import heroImg from "./assets/media-generation-ramadan-hero-0-dc19abcf-fa4f-498d-a1b9-adca3aa3bdef.webp";
 import mosqueImg from "./assets/mosque-dusk.jpg";
 
@@ -1945,6 +1952,159 @@ function AsmaulHusnaSection() {
   );
 }
 
+// ---------- lock-screen live wallpaper (লক স্ক্রিনে ৯৯ নাম) ----------
+
+/**
+ * Controls for the native live wallpaper that shows one of the 99
+ * names on the lock screen, changing every 15 seconds. Android app
+ * only — in a browser this renders nothing. The wallpaper service
+ * itself reads the photo + on/off setting from the app-private files
+ * these controls write (see lock-wallpaper.ts).
+ */
+function LockScreenNamesCard() {
+  const native = isNativeShell();
+  const [enabled, setEnabled] = useState(true);
+  const [hasPhoto, setHasPhoto] = useState(false);
+  const [active, setActive] = useState(false);
+  const [msg, setMsg] = useState("");
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!native) return;
+    void loadLockWallState().then((s) => {
+      setEnabled(s.enabled);
+      setHasPhoto(s.hasPhoto);
+      setActive(s.active);
+    });
+  }, [native]);
+
+  if (!native) return null;
+
+  async function toggle(on: boolean) {
+    setEnabled(on);
+    try {
+      await saveLockWallEnabled(on);
+      setMsg(on ? "নামের কার্ড চালু করা হয়েছে।" : "নামের কার্ড বন্ধ করা হয়েছে — লক স্ক্রিনে শুধু ছবিটাই থাকবে।");
+    } catch {
+      setMsg("সেভ করা যায়নি — আবার চেষ্টা করুন।");
+    }
+  }
+
+  async function pickPhoto(file: File) {
+    setMsg("");
+    try {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("img"));
+        img.src = url;
+      });
+      const maxDim = 1440;
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("canvas");
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.87);
+      await saveLockWallPhoto(dataUrl.split(",")[1] ?? "");
+      setHasPhoto(true);
+      setMsg("ছবি সেভ হয়েছে — এখন লক স্ক্রিনে বসালে এই ছবির ওপরেই নামের কার্ড দেখা যাবে।");
+    } catch {
+      setMsg("ছবিটি নেওয়া যায়নি — অন্য একটি ছবি চেষ্টা করুন।");
+    }
+  }
+
+  async function removePhoto() {
+    await removeLockWallPhoto();
+    setHasPhoto(false);
+    setMsg("ছবি সরানো হয়েছে — গাঢ় সবুজ পটভূমি দেখা যাবে।");
+  }
+
+  async function setWallpaper() {
+    setMsg("");
+    // Make sure the service sees the current on/off choice the moment
+    // the system preview opens.
+    try {
+      await saveLockWallEnabled(enabled);
+    } catch {
+      // the picker still opens; the saved choice may just be older
+    }
+    const ok = await openLockWallPicker();
+    setMsg(
+      ok
+        ? "সিস্টেমের পর্দা খুলেছে — সেখানে এই ওয়ালপেপারের ছবি দেখা যাবে, \"Set wallpaper\" চাপলেই বসে যাবে। হোম/লক স্ক্রিন বেছে নিতে বললে \"লক স্ক্রিন\" বা \"দুটোই\" বেছে নিন।"
+        : "ওয়ালপেপারের পর্দা খোলা যাচ্ছে না — ফোনের Settings → Wallpaper → Live wallpapers থেকে \"আমলখাতা\" বেছে নিন।",
+    );
+  }
+
+  return (
+    <Card>
+      <SectionTitle>লক স্ক্রিনে ৯৯ নাম</SectionTitle>
+      <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+        ফোনের লক স্ক্রিনে আপনার পছন্দের ছবির ওপর, ঠিক মাঝখানে একটি সুন্দর কার্ডে আল্লাহর ৯৯ নামের একটি করে বাংলা নাম দেখা যাবে — প্রতি ১৫ সেকেন্ডে নিজে নিজে একটার পর একটা বদলাতে থাকবে, সম্পূর্ণ ইন্টারনেট ছাড়াই। স্ক্রিন বন্ধ থাকলে বদলানো থেমে থাকে, তাই ব্যাটারি খরচ হয় না বললেই চলে।
+      </p>
+
+      {active && (
+        <p className="mt-3 rounded-lg bg-[var(--sage)] px-3 py-2 text-sm font-medium">
+          লাইভ ওয়ালপেপার ইতিমধ্যে বসানো আছে ✓ — লক স্ক্রিনে নাম বদলাতে থাকবে।
+        </p>
+      )}
+
+      <label className="mt-4 flex cursor-pointer items-center gap-3">
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => void toggle(e.target.checked)}
+          className="h-6 w-6 shrink-0 accent-[#0b3d2e]"
+          aria-label="লক স্ক্রিনে নামের কার্ড দেখান"
+        />
+        <span className="font-medium">নামের কার্ড দেখান</span>
+      </label>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button type="button" onClick={() => fileRef.current?.click()} className={ghostBtn} aria-label="পেছনের ছবি বাছাই করুন">
+          {hasPhoto ? "ছবি বদলান" : "পেছনের ছবি বাছাই করুন"}
+        </button>
+        {hasPhoto && (
+          <button type="button" onClick={() => void removePhoto()} className={ghostBtn} aria-label="বাছাই করা ছবি সরান">
+            ছবি সরান
+          </button>
+        )}
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void pickPhoto(f);
+          }}
+        />
+      </div>
+      <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
+        {hasPhoto
+          ? "আপনার বাছাই করা ছবি পেছনে থাকবে।"
+          : "ছবি না বাছলে গাঢ় সবুজ প্রিমিয়াম পটভূমি থাকবে।"}
+      </p>
+
+      <button type="button" onClick={() => void setWallpaper()} className={`${primaryBtn} mt-4`} aria-label="লক স্ক্রিনে ওয়ালপেপার বসান">
+        লক স্ক্রিনে বসান
+      </button>
+      <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-[var(--dim)]">
+        <li>ওপরের "লক স্ক্রিনে বসান" বোতামটি চাপুন।</li>
+        <li>সিস্টেমের পর্দায় এই ওয়ালপেপারের সরাসরি ছবি আসবে — সেখানে <strong className="text-[var(--text)]">"Set wallpaper"</strong> চাপলেই বসে যাবে।</li>
+        <li>হোম/লক স্ক্রিন বেছে নিতে বললে <strong className="text-[var(--text)]">"লক স্ক্রিন"</strong> বা <strong className="text-[var(--text)]">"দুটোই"</strong> বেছে নিন।</li>
+      </ol>
+      {msg && <p role="status" className="mt-2 text-sm text-[var(--dim)]">{msg}</p>}
+    </Card>
+  );
+}
+
 // ---------- dua tab ----------
 
 type DuaSectionId = "adhkar" | "qadr" | "hadith" | "ashra" | "duas" | "hadith30";
@@ -3066,7 +3226,12 @@ export function App() {
               />
             )}
             {tab === "dua" && <DuaTab today={today} />}
-            {tab === "asmaul" && <AsmaulHusnaSection />}
+            {tab === "asmaul" && (
+              <div className="space-y-4">
+                <AsmaulHusnaSection />
+                <LockScreenNamesCard />
+              </div>
+            )}
             {tab === "hisab" && <HisabTab />}
             {tab === "settings" && (
               <SettingsTab
