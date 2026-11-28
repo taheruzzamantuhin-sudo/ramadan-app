@@ -35,6 +35,7 @@ import {
 import { readCache, writeCache } from "./cache";
 import QuranTab from "./QuranTab";
 import QiblaCompass from "./QiblaCompass";
+import { EVENING_ADHKAR, MORNING_ADHKAR, type AdhkarItem } from "./adhkar";
 import heroImg from "./assets/media-generation-ramadan-hero-0-dc19abcf-fa4f-498d-a1b9-adca3aa3bdef.webp";
 import mosqueImg from "./assets/mosque-dusk.jpg";
 
@@ -1572,6 +1573,158 @@ function KhatamTab({
   );
 }
 
+// ---------- morning & evening adhkar (সকাল-সন্ধ্যার আযকার) ----------
+
+type AdhkarPeriod = "morning" | "evening";
+type AdhkarProgress = {
+  date: string;
+  morning: Record<string, number>;
+  evening: Record<string, number>;
+};
+const ADHKAR_CACHE_KEY = "adhkar-progress-v1";
+
+/** স্থানীয় তারিখ "YYYY-MM-DD" আকারে — দৈনিক রিসেটের তুলনার জন্য। */
+function localDateKey(d = new Date()): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function loadAdhkarProgress(): AdhkarProgress {
+  const today = localDateKey();
+  const saved = readCache<AdhkarProgress>(ADHKAR_CACHE_KEY);
+  // সংরক্ষিত তারিখ আজকের না হলে (নতুন দিন) সব হিসাব শূন্য থেকে শুরু।
+  if (saved && saved.date === today) {
+    return { date: today, morning: saved.morning ?? {}, evening: saved.evening ?? {} };
+  }
+  return { date: today, morning: {}, evening: {} };
+}
+
+function AdhkarSection() {
+  const [period, setPeriod] = useState<AdhkarPeriod>(() => (new Date().getHours() < 12 ? "morning" : "evening"));
+  const [progress, setProgress] = useState<AdhkarProgress>(loadAdhkarProgress);
+
+  const items: AdhkarItem[] = period === "morning" ? MORNING_ADHKAR : EVENING_ADHKAR;
+  const counts = progress[period];
+  const periodBn = period === "morning" ? "সকালের" : "সন্ধ্যার";
+  const doneCount = items.filter((it) => (counts[it.id] ?? 0) >= it.count).length;
+  const allDone = doneCount === items.length;
+  // প্রথম অসম্পন্ন আইটেমটিই সক্রিয় — সেটি সোনালি ring দিয়ে হাইলাইট হয়।
+  const activeId = items.find((it) => (counts[it.id] ?? 0) < it.count)?.id;
+
+  function save(next: AdhkarProgress) {
+    setProgress(next);
+    writeCache(ADHKAR_CACHE_KEY, next);
+  }
+
+  function tap(item: AdhkarItem) {
+    const cur = counts[item.id] ?? 0;
+    if (cur >= item.count) return; // সম্পন্ন আইটেমে ট্যাপে কিছু হয় না
+    const nextCount = cur + 1;
+    const next: AdhkarProgress = {
+      ...progress,
+      date: localDateKey(),
+      [period]: { ...counts, [item.id]: nextCount },
+    };
+    save(next);
+    if (nextCount >= item.count) {
+      navigator.vibrate?.(80);
+      // অটো-অ্যাডভান্স: পরের অসম্পন্ন আইটেমটি দৃশ্যে নিয়ে আসা।
+      const nextItem = items.find((it) => it.id !== item.id && (next[period][it.id] ?? 0) < it.count);
+      if (nextItem) {
+        setTimeout(() => {
+          document.getElementById(`adhkar-${period}-${nextItem.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 60);
+      }
+    }
+  }
+
+  function resetCurrent() {
+    save({ ...progress, date: localDateKey(), [period]: {} });
+  }
+
+  return (
+    <Card>
+      <SectionTitle>সকাল-সন্ধ্যার আযকার</SectionTitle>
+      <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+        হিসনুল মুসলিম অনুযায়ী সকাল ও সন্ধ্যার নির্বাচিত যিকিরসমূহ। প্রতিটি যিকির পড়ে কাউন্টার বোতামে ট্যাপ করুন — হিসাব এই ফোনেই সেভ থাকে, প্রতিদিন সকালে নতুন করে শুরু হয়।
+      </p>
+
+      <div className="mt-3 flex gap-2" role="group" aria-label="সকাল বা সন্ধ্যার আযকার বাছাই">
+        {(["morning", "evening"] as AdhkarPeriod[]).map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => setPeriod(p)}
+            aria-pressed={period === p}
+            className={`flex-1 rounded-lg px-3 py-2 font-semibold ${period === p ? "bg-[var(--accent)] text-white" : "border border-[var(--border)]"}`}
+          >
+            {p === "morning" ? "সকাল" : "সন্ধ্যা"}
+          </button>
+        ))}
+      </div>
+
+      <p className="mt-3 font-medium">আজকের {periodBn} আযকার: {bn(doneCount)}/{bn(items.length)} সম্পন্ন</p>
+      <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-[var(--sage)]" role="progressbar" aria-valuenow={doneCount} aria-valuemin={0} aria-valuemax={items.length} aria-label={`${periodBn} আযকারের অগ্রগতি`}>
+        <div className="h-full bg-[var(--gold)] transition-all" style={{ width: `${items.length ? (doneCount / items.length) * 100 : 0}%` }} />
+      </div>
+      {allDone && (
+        <p className="mt-2 font-semibold text-[var(--accent)]">আলহামদুলিল্লাহ! আজকের {periodBn} আযকার সম্পন্ন হয়েছে।</p>
+      )}
+
+      <div className="mt-4 space-y-4">
+        {items.map((item) => {
+          const cur = Math.min(counts[item.id] ?? 0, item.count);
+          const done = cur >= item.count;
+          const isActive = !allDone && item.id === activeId;
+          return (
+            <article
+              key={item.id}
+              id={`adhkar-${period}-${item.id}`}
+              className={`rounded-lg border p-3 ${done ? "border-[var(--gold)] bg-[var(--sage)]/40" : "border-[var(--border)]"} ${isActive ? "ring-2 ring-[var(--gold)]" : ""}`}
+            >
+              <h3 className="font-semibold text-[var(--accent)]">
+                {item.title}
+                {done && <span className="ml-2 rounded bg-[var(--sage)] px-1.5 py-0.5 text-xs font-medium text-[var(--text)]">সম্পন্ন ✓</span>}
+                {!done && isActive && <span className="ml-2 rounded bg-[var(--gold)] px-1.5 py-0.5 text-xs font-medium text-[#231a00]">এখন পড়ুন</span>}
+              </h3>
+              <p className="mt-2 text-center text-[1.35rem] leading-[2.2]" dir="rtl" lang="ar">{item.arabic}</p>
+              <p className="mt-2 leading-relaxed"><span className="font-medium text-[var(--dim)]">উচ্চারণ: </span>{item.transliteration}</p>
+              <p className="mt-1 leading-relaxed"><span className="font-medium text-[var(--dim)]">অর্থ: </span>{item.bengali}</p>
+              <p className="mt-1 text-sm text-[var(--dim)]">— {item.source}</p>
+              <div className="mt-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => tap(item)}
+                  disabled={done}
+                  aria-label={`${item.title} — ${bn(cur)}/${bn(item.count)} বার হয়েছে${done ? ", সম্পন্ন" : ", গুনতে ট্যাপ করুন"}`}
+                  className={`inline-flex h-20 w-20 flex-col items-center justify-center rounded-full shadow-lg transition-transform ${done ? "bg-[var(--gold)] font-bold text-[#231a00]" : "bg-[var(--accent)] text-white active:scale-95"}`}
+                >
+                  {done ? (
+                    <>
+                      <span className="text-2xl leading-none">✓</span>
+                      <span className="mt-1 text-sm tabular-nums">{bn(cur)}/{bn(item.count)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-2xl font-bold tabular-nums">{bn(cur)}/{bn(item.count)}</span>
+                      <span className="mt-0.5 text-xs">ট্যাপ করুন</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 text-center">
+        <button type="button" onClick={resetCurrent} className={ghostBtn} aria-label={`${periodBn} আযকারের হিসাব আবার শুরু করুন`}>
+          আবার শুরু করুন
+        </button>
+      </div>
+    </Card>
+  );
+}
+
 // ---------- dua tab ----------
 
 function DuaTab({ today }: { today?: DayInfo }) {
@@ -1579,6 +1732,8 @@ function DuaTab({ today }: { today?: DayInfo }) {
   const qadrDua = DUAS.find((d) => d.title.includes("লাইলাতুল কদর")) ?? DUAS[3]!;
   return (
     <div className="space-y-4">
+      <AdhkarSection />
+
       <section className="rounded-[var(--radius)] bg-[var(--night)] p-4 text-white shadow-sm">
         <h2 className="text-lg font-semibold text-[var(--gold)]">লাইলাতুল কদর</h2>
         <p className="mt-1 text-sm leading-relaxed text-slate-200">
