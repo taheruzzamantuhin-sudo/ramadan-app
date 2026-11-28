@@ -37,6 +37,7 @@ import QuranTab from "./QuranTab";
 import QiblaCompass from "./QiblaCompass";
 import { EVENING_ADHKAR, MORNING_ADHKAR, type AdhkarItem } from "./adhkar";
 import { specialFastForDay, specialFastLabel } from "./fasting-days";
+import { ASMAUL_HUSNA, ASMAUL_OFFLINE_URL, ASMAUL_ONLINE_URL } from "./asmaul-husna";
 import heroImg from "./assets/media-generation-ramadan-hero-0-dc19abcf-fa4f-498d-a1b9-adca3aa3bdef.webp";
 import mosqueImg from "./assets/mosque-dusk.jpg";
 
@@ -1756,6 +1757,162 @@ function AdhkarSection() {
   );
 }
 
+// ---------- asmaul husna (আসমাউল হুসনা — আল্লাহর ৯৯ নাম) ----------
+
+/** সেকেন্ড → "মি:সে" বাংলা সংখ্যায় (প্লেয়ারের সময় দেখানোর জন্য)। */
+function fmtClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "০:০০";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${bn(m)}:${bn(String(s).padStart(2, "0"))}`;
+}
+
+function AsmaulHusnaSection() {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [started, setStarted] = useState(false);
+  // কোন উৎস বাজছে: নেট থাকলে পরিষ্কার অনলাইন স্ট্রিম, না থাকলে বান্ডল
+  // করা অফলাইন ফাইল। অনলাইন উৎস ব্যর্থ হলে নিজে থেকে অফলাইনে বদলে যায়।
+  const [mode, setMode] = useState<"online" | "offline">(() => (navigator.onLine ? "online" : "offline"));
+  const [cur, setCur] = useState(0);
+  const [dur, setDur] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const fallbackTriedRef = useRef(false);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    return () => {
+      audio?.pause();
+    };
+  }, []);
+
+  function playFrom(m: "online" | "offline") {
+    const audio = audioRef.current;
+    if (!audio) return;
+    setMode(m);
+    modeRef.current = m;
+    setError(null);
+    audio.src = m === "online" ? ASMAUL_ONLINE_URL : ASMAUL_OFFLINE_URL;
+    void audio.play().catch(() => handleSourceError());
+  }
+
+  function handleSourceError() {
+    // অনলাইন উৎসে সমস্যা হলে একবার অফলাইন অনুলিপি চেষ্টা করা হয়।
+    if (modeRef.current === "online" && !fallbackTriedRef.current) {
+      fallbackTriedRef.current = true;
+      playFrom("offline");
+      return;
+    }
+    setPlaying(false);
+    setError("অডিও চালানো যাচ্ছে না — আবার চেষ্টা করুন।");
+  }
+
+  function togglePlay() {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!started) {
+      setStarted(true);
+      fallbackTriedRef.current = false;
+      playFrom(navigator.onLine ? "online" : "offline");
+      return;
+    }
+    if (audio.paused) {
+      setError(null);
+      void audio.play().catch(() => handleSourceError());
+    } else {
+      audio.pause();
+    }
+  }
+
+  function seek(v: number) {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.currentTime = v;
+    setCur(v);
+  }
+
+  return (
+    <Card>
+      <SectionTitle>আসমাউল হুসনা — আল্লাহর ৯৯ নাম</SectionTitle>
+      <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+        নবীজি (সা.) বলেছেন, আল্লাহর ৯৯টি নাম রয়েছে; যে ব্যক্তি সেগুলো মুখস্থ ও সংরক্ষণ করবে, সে জান্নাতে প্রবেশ করবে (বুখারি, মুসলিম)। নামগুলো পড়ুন অর্থসহ, আর পুরো তিলাওয়াত শুনুন — নেট থাকলে পরিষ্কার অনলাইন অডিও, না থাকলে অ্যাপের ভেতরের অফলাইন অডিও নিজে থেকে বাজবে।
+      </p>
+
+      <div className="mt-3 rounded-lg bg-[var(--night)] p-4 text-white">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={playing ? "তিলাওয়াত থামান" : "৯৯ নামের তিলাওয়াত শুনুন"}
+            className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--gold)] text-2xl font-bold text-[#231a00] shadow-lg transition-transform active:scale-95"
+          >
+            {playing ? "⏸" : "▶"}
+          </button>
+          <div className="min-w-0">
+            <p className="font-semibold text-[var(--gold)]">৯৯ নামের তিলাওয়াত</p>
+            <p className="text-sm text-slate-300">
+              {started
+                ? mode === "online"
+                  ? "বাজছে: অনলাইন (পরিষ্কার)"
+                  : "বাজছে: অফলাইন (অ্যাপের ভেতরের অডিও)"
+                : "শুনতে প্লে বোতাম চাপুন"}
+            </p>
+          </div>
+          <span className="ml-auto shrink-0 text-sm tabular-nums text-slate-300">
+            {fmtClock(cur)} / {fmtClock(dur)}
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={dur || 0}
+          step={1}
+          value={Math.min(cur, dur || 0)}
+          onChange={(e) => seek(Number(e.target.value))}
+          disabled={!started}
+          aria-label="তিলাওয়াতের অবস্থান"
+          className="mt-3 w-full accent-[var(--gold)]"
+        />
+        {error && <p className="mt-2 text-sm text-amber-300">{error}</p>}
+        <audio
+          ref={audioRef}
+          preload="none"
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => {
+            setPlaying(false);
+            setCur(0);
+          }}
+          onTimeUpdate={(e) => setCur(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) => setDur(e.currentTarget.duration)}
+          onError={() => {
+            if (started) handleSourceError();
+          }}
+        />
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        {ASMAUL_HUSNA.map((n, i) => (
+          <article key={i} className="rounded-lg border border-[var(--border)] p-3 text-center">
+            <span className="inline-block rounded-full bg-[var(--sage)] px-2 py-0.5 text-xs font-semibold text-[var(--text)]">
+              {bn(i + 1)}
+            </span>
+            <p className="mt-1.5 text-[1.45rem] leading-[1.9]" dir="rtl" lang="ar">{n.arabic}</p>
+            <p className="font-semibold text-[var(--accent)]">{n.bn}</p>
+            <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">{n.meaning}</p>
+          </article>
+        ))}
+      </div>
+
+      <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">
+        তিলাওয়াতের উৎস: Wikimedia Commons (CC0 — পাবলিক ডোমেইন)।
+      </p>
+    </Card>
+  );
+}
+
 // ---------- dua tab ----------
 
 function DuaTab({ today }: { today?: DayInfo }) {
@@ -1764,6 +1921,8 @@ function DuaTab({ today }: { today?: DayInfo }) {
   return (
     <div className="space-y-4">
       <AdhkarSection />
+
+      <AsmaulHusnaSection />
 
       <section className="rounded-[var(--radius)] bg-[var(--night)] p-4 text-white shadow-sm">
         <h2 className="text-lg font-semibold text-[var(--gold)]">লাইলাতুল কদর</h2>
