@@ -116,10 +116,25 @@ const ALARM_CHANNEL = "sehri-alarm";
 const WAQT_CHANNEL = "waqt-hadith";
 const FAST_CHANNEL = "special-fasting";
 const SPECIAL_CHANNEL = "important-days";
-// Lock-screen 99-names card: silent (low importance, no vibration, no
-// sound) but with public lock-screen visibility, so exactly one name
-// card rests on the lock screen and is replaced at each interval.
-const LOCKNAMES_CHANNEL = "lock-names";
+// Lock-screen 99-names card: public lock-screen visibility at DEFAULT
+// importance, but no sound and no vibration, so exactly one name card
+// rests visibly on the lock screen and is silently replaced at each
+// interval. Two hard-won details:
+//  - Importance must NOT be low: OEM skins (realme/ColorOS) hide
+//    low-importance ("silent") notifications from the lock screen
+//    entirely, which is why the card never appeared there. Default
+//    importance shows on the lock screen without a heads-up pop-up
+//    (peeking needs high importance) and — because this channel is
+//    created without a sound — stays silent.
+//  - The id carries a "-v2" suffix because Android freezes a channel's
+//    settings at first creation: the original "lock-names" channel
+//    already exists on users' phones at low importance and re-creating
+//    it with new settings is a no-op. A fresh id is the only way the
+//    new importance actually takes effect; the legacy channel is
+//    deleted once by the sync (see LOCK_CHANNEL_MIGRATED_KEY below).
+const LOCKNAMES_CHANNEL = "lock-names-v2";
+const LEGACY_LOCKNAMES_CHANNEL = "lock-names";
+const LOCK_CHANNEL_MIGRATED_KEY = "ramadan-lock-channel-v2";
 
 async function ensureChannels(): Promise<void> {
   try {
@@ -167,7 +182,7 @@ async function ensureChannels(): Promise<void> {
       id: LOCKNAMES_CHANNEL,
       name: "লক স্ক্রিনে ৯৯ নাম",
       description: "লক স্ক্রিনে আল্লাহর ৯৯ নামের একটি করে বাংলা নাম — শব্দ ছাড়াই নির্দিষ্ট ব্যবধানে বদলায়",
-      importance: 2,
+      importance: 3,
       vibration: false,
       visibility: 1,
     });
@@ -297,6 +312,10 @@ interface Wanted {
   /** Android notification group key (lock-name cards group together
    *  in the shade instead of piling up as separate entries). */
   group?: string;
+  /** Tap-routing payload carried with the notification (waqt hadiths):
+   *  read back by the localNotificationActionPerformed listener so a
+   *  tap opens exactly the hadith the notification carried. */
+  extra?: Record<string, unknown>;
 }
 
 /** Day-based notifications (daily hadith, waqt hadiths, special-fast
@@ -387,10 +406,12 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
         if (kind === undefined) return;
         const atMs = localMs(day.dateISO, day.timings[w.key]);
         if (atMs === null || atMs <= now || atMs > horizon) return;
-        const h =
-          PRAYER_HADITHS[
-            prayerHadithIndex(epochDayOf(day.dateISO), wi, PRAYER_HADITHS.length)
-          ];
+        const hadithIdx = prayerHadithIndex(
+          epochDayOf(day.dateISO),
+          wi,
+          PRAYER_HADITHS.length,
+        );
+        const h = PRAYER_HADITHS[hadithIdx];
         if (!h) return;
         out.push({
           id: idFor(day.dateISO, kind),
@@ -398,6 +419,16 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
           body: `${h.text}\n— ${h.source}`,
           atMs,
           channelId: WAQT_CHANNEL,
+          // A tap on this notification opens this exact hadith (see
+          // setNotificationTapHandler below). The route is fully
+          // determined by (dateISO, waqtIdx); hadithIdx rides along as
+          // a cross-check and is recomputed on open if it ever drifts.
+          extra: {
+            route: "waqt-hadith",
+            dateISO: day.dateISO,
+            waqtIdx: wi,
+            hadithIdx,
+          },
         });
       });
     }
@@ -526,6 +557,22 @@ function sameEntry(p: LocalNotificationSchema, w: Wanted): boolean {
   if (!Number.isFinite(ms) || Math.abs(ms - w.atMs) > 1500) return false;
   if (p.title !== undefined && p.title !== w.title) return false;
   if (p.body !== undefined && p.body !== w.body) return false;
+  // An entry resting on a superseded channel (the pre-v2 lock-names
+  // channel) or missing its tap-routing payload counts as changed, so
+  // the first sync after an update replaces it in place.
+  if (p.channelId !== undefined && p.channelId !== w.channelId) return false;
+  if (w.extra) {
+    const pe = p.extra as Record<string, unknown> | undefined;
+    if (
+      !pe ||
+      pe.route !== w.extra.route ||
+      pe.dateISO !== w.extra.dateISO ||
+      pe.waqtIdx !== w.extra.waqtIdx ||
+      pe.hadithIdx !== w.extra.hadithIdx
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -593,6 +640,7 @@ export async function syncNativeSchedule(
         body: w.body,
         channelId: w.channelId,
         ...(w.group ? { group: w.group } : {}),
+        ...(w.extra ? { extra: w.extra } : {}),
         schedule: { at: new Date(w.atMs), allowWhileIdle: true },
       });
     }
@@ -605,12 +653,103 @@ export async function syncNativeSchedule(
         // keep going with the remaining batches
       }
     }
+    // One-time migration: delete the legacy low-importance lock-names
+    // channel. By this point every pending name card has been replaced
+    // onto the v2 channel (the channelId check in sameEntry forced the
+    // re-schedule), so nothing live still points at the old channel;
+    // deleting it also removes it from the phone's channel settings.
+    try {
+      if (localStorage.getItem(LOCK_CHANNEL_MIGRATED_KEY) !== "yes") {
+        await LocalNotifications.deleteChannel({
+          id: LEGACY_LOCKNAMES_CHANNEL,
+        });
+        localStorage.setItem(LOCK_CHANNEL_MIGRATED_KEY, "yes");
+      }
+    } catch {
+      // best effort — the v2 channel works whether or not this runs
+    }
     return wanted.length;
   } catch {
     return -1;
   } finally {
     syncInFlight = false;
   }
+}
+
+// ---------- notification tap routing ----------
+
+/** Where a tap on a waqt prayer-hadith notification should land: the
+ *  exact hadith that notification carried, identified by the day it
+ *  was scheduled for and the waqt index (0–4, Fajr…Isha). */
+export interface WaqtHadithRoute {
+  dateISO: string;
+  waqtIdx: number;
+  hadithIdx: number;
+}
+
+/** Validates a notification's extra payload as a waqt-hadith route.
+ *  The hadith index is recomputed from (dateISO, waqtIdx) whenever the
+ *  carried one is missing or out of range — the rotation is
+ *  deterministic, so the recomputation always names the same hadith
+ *  the notification displayed. Returns null for anything else. */
+export function parseWaqtHadithRoute(extra: unknown): WaqtHadithRoute | null {
+  if (!extra || typeof extra !== "object") return null;
+  const e = extra as Record<string, unknown>;
+  if (e.route !== "waqt-hadith") return null;
+  if (typeof e.dateISO !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(e.dateISO)) {
+    return null;
+  }
+  const waqtIdx = typeof e.waqtIdx === "number" ? e.waqtIdx : -1;
+  if (!Number.isInteger(waqtIdx) || waqtIdx < 0 || waqtIdx >= WAQTS.length) {
+    return null;
+  }
+  let hadithIdx = typeof e.hadithIdx === "number" ? e.hadithIdx : -1;
+  if (
+    !Number.isInteger(hadithIdx) ||
+    hadithIdx < 0 ||
+    hadithIdx >= PRAYER_HADITHS.length
+  ) {
+    hadithIdx = prayerHadithIndex(
+      epochDayOf(e.dateISO),
+      waqtIdx,
+      PRAYER_HADITHS.length,
+    );
+  }
+  return { dateISO: e.dateISO, waqtIdx, hadithIdx };
+}
+
+let tapHandler: ((route: WaqtHadithRoute) => void) | null = null;
+let tapListenerStarted = false;
+
+/**
+ * Registers the (single) notification-tap listener and the handler it
+ * delivers waqt-hadith routes to. The Capacitor plugin fires
+ * "localNotificationActionPerformed" both for taps while the app is
+ * running and for the tap that cold-starts the app from a notification
+ * (the launch intent is delivered to listeners once they register), so
+ * registering this early in the app's life covers both paths. The
+ * handler itself decides what to do when the user is logged out — the
+ * route is kept and delivered after login (see App.tsx).
+ */
+export function setNotificationTapHandler(
+  handler: (route: WaqtHadithRoute) => void,
+): void {
+  tapHandler = handler;
+  if (tapListenerStarted || !isNativeShell()) return;
+  tapListenerStarted = true;
+  void LocalNotifications.addListener(
+    "localNotificationActionPerformed",
+    (event) => {
+      try {
+        const route = parseWaqtHadithRoute(event?.notification?.extra);
+        if (route && tapHandler) tapHandler(route);
+      } catch {
+        // a malformed payload must never break the app
+      }
+    },
+  ).catch(() => {
+    tapListenerStarted = false;
+  });
 }
 
 /** Removes every OS-scheduled notification this app owns (logout / off). */

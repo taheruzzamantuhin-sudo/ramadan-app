@@ -29,9 +29,12 @@ import {
   nativeOpenExactAlarmSettings,
   nativeRequestPermission,
   nativeShowNow,
+  setNotificationTapHandler,
   syncNativeSchedule,
   type NativePermState,
+  type WaqtHadithRoute,
 } from "./native-notify";
+import { PRAYER_HADITHS, WAQTS, prayerHadithIndex } from "./prayer-hadiths";
 import { readCache, writeCache } from "./cache";
 import QuranTab from "./QuranTab";
 import QiblaCompass from "./QiblaCompass";
@@ -2855,6 +2858,28 @@ export function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [quranPara, setQuranPara] = useState<number | null>(null);
   const [qiblaOpen, setQiblaOpen] = useState(false);
+  // A tap on a waqt prayer-hadith notification lands here: the route is
+  // kept (and persisted, so a cold start or a detour through the login
+  // screen cannot lose it) until the user is in the app, then the exact
+  // hadith opens in its own full view (waqtView) over the dua tab.
+  const [pendingRoute, setPendingRoute] = useState<WaqtHadithRoute | null>(() => {
+    try {
+      const raw = localStorage.getItem("ramadan-pending-route");
+      if (!raw) return null;
+      const p = JSON.parse(raw) as Partial<WaqtHadithRoute>;
+      if (
+        typeof p.dateISO === "string" &&
+        typeof p.waqtIdx === "number" &&
+        typeof p.hadithIdx === "number"
+      ) {
+        return { dateISO: p.dateISO, waqtIdx: p.waqtIdx, hadithIdx: p.hadithIdx };
+      }
+    } catch {
+      // unreadable state — no route to honour
+    }
+    return null;
+  });
+  const [waqtView, setWaqtView] = useState<WaqtHadithRoute | null>(null);
   // When the last fresh login/register happened — used to skip the
   // redundant heartbeat + me refetch right after it.
   const freshAuthAtRef = useRef(0);
@@ -3233,6 +3258,35 @@ export function App() {
     };
   }, [user, today, tomorrow, hadithNotif]);
 
+  // Notification taps (native shell only): a tap on a waqt prayer-hadith
+  // notification records its route — persisted as well as held in state,
+  // so a cold start that lands on the login screen still delivers the
+  // hadith once the user is in. Registered once, on mount.
+  useEffect(() => {
+    setNotificationTapHandler((route) => {
+      try {
+        localStorage.setItem("ramadan-pending-route", JSON.stringify(route));
+      } catch {
+        // state below still carries it for this session
+      }
+      setPendingRoute(route);
+    });
+  }, []);
+
+  // Deliver a kept route as soon as the user is inside the app: switch
+  // to the dua tab and open the exact hadith in its full view.
+  useEffect(() => {
+    if (!user || !pendingRoute) return;
+    setPendingRoute(null);
+    try {
+      localStorage.removeItem("ramadan-pending-route");
+    } catch {
+      // nothing to clean up
+    }
+    setTab("dua");
+    setWaqtView(pendingRoute);
+  }, [user, pendingRoute]);
+
   // Native shell (Android APK): hand the whole schedule to the phone's OS
   // so the hadith reminders and the Sehri alarm fire at the exact time
   // even when the app is fully closed. The sync rebuilds the OS schedule
@@ -3413,6 +3467,34 @@ export function App() {
           {qiblaOpen && (
             <QiblaCompass district={findDistrict(user.districtEn)} onClose={() => setQiblaOpen(false)} />
           )}
+          {waqtView && (() => {
+            // The hadith the tapped notification carried — the index in
+            // the route is authoritative; if it ever falls outside the
+            // set, the deterministic rotation names the same hadith.
+            const epochDay = Math.floor(Date.parse(`${waqtView.dateISO}T00:00:00Z`) / 86400000);
+            const idx = PRAYER_HADITHS[waqtView.hadithIdx]
+              ? waqtView.hadithIdx
+              : prayerHadithIndex(epochDay, waqtView.waqtIdx, PRAYER_HADITHS.length);
+            const h = PRAYER_HADITHS[idx] ?? PRAYER_HADITHS[0]!;
+            const w = WAQTS[waqtView.waqtIdx];
+            return (
+              <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 sm:items-center" role="dialog" aria-modal="true" aria-label="নামাজের হাদিস">
+                <div className="w-full max-w-lg rounded-[var(--radius)] border border-[var(--gold)]/50 bg-[var(--surface)] p-5 shadow-xl">
+                  <p className="font-display-bn text-lg font-semibold text-[var(--accent)]">{w?.label} — নামাজের হাদিস</p>
+                  <p className="mt-3 text-lg leading-relaxed">{h.text}</p>
+                  <p className="mt-3 text-sm text-[var(--dim)]">— {h.source}</p>
+                  <button
+                    type="button"
+                    onClick={() => setWaqtView(null)}
+                    aria-label="হাদিসের দৃশ্য বন্ধ করুন"
+                    className="mt-4 w-full rounded-lg bg-[var(--gold)] px-3 py-2.5 font-semibold text-[#231a00]"
+                  >
+                    বন্ধ করুন
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
           <SideMenu open={menuOpen} onClose={() => setMenuOpen(false)} tab={tab} setTab={setTab} userName={user.name} />
           <TabBar tab={tab} setTab={setTab} />
         </>
