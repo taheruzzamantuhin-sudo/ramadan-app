@@ -4,7 +4,7 @@
 // কোরআন খতম প্ল্যান, তসবিহ, দোয়া-হাদিস, যাকাত-ফিতরা ক্যালকুলেটর এবং
 // শুধু অ্যাডমিনের জন্য ব্যবহার-পরিসংখ্যান।
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, SpaceActionError, setFailureNoticeText } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -2349,24 +2349,76 @@ function NotificationCard({
 }) {
   const native = isNativeShell();
   const [perm, setPerm] = useState(() => notificationPermission());
-  const [nativePerm, setNativePerm] = useState<NativePermState>("unsupported");
+  // The OS permission state is the source of truth for this card. The
+  // localStorage copy is only a first-paint hint, so a returning user who
+  // already granted permission does not see the "turn on" button flash
+  // before the real check lands; the check runs on mount and on every
+  // return to the foreground and immediately corrects the hint — also
+  // when permission was revoked in the phone's own settings.
+  const [nativePerm, setNativePerm] = useState<NativePermState>(() => {
+    try {
+      return localStorage.getItem("ramadan-notif-perm") === "granted" ? "granted" : "unsupported";
+    } catch {
+      return "unsupported";
+    }
+  });
   const [exactState, setExactState] = useState<"granted" | "denied" | "unsupported">("unsupported");
   const [testMsg, setTestMsg] = useState("");
 
-  useEffect(() => {
-    if (!native) return;
-    void nativeCheckPermission().then(setNativePerm);
+  // Re-read the real OS permission states and settle the UI from them.
+  const refreshNativePerms = useCallback(async () => {
+    const p = await nativeCheckPermission();
+    setNativePerm(p);
+    try {
+      localStorage.setItem("ramadan-notif-perm", p);
+    } catch {
+      // hint just won't persist; the OS check still governs this session
+    }
+    if (p === "granted") {
+      // Let the app-level OS schedule sync re-run now that permission is
+      // known to be granted; it reconciles by stable ids, so nothing is
+      // scheduled twice.
+      window.dispatchEvent(new Event("amolkhata:notif-perm"));
+    }
     void nativeExactAlarmState().then(setExactState);
-  }, [native]);
+  }, []);
+
+  useEffect(() => {
+    if (!native) {
+      const onVis = () => {
+        if (document.visibilityState === "visible") setPerm(notificationPermission());
+      };
+      document.addEventListener("visibilitychange", onVis);
+      window.addEventListener("focus", onVis);
+      return () => {
+        document.removeEventListener("visibilitychange", onVis);
+        window.removeEventListener("focus", onVis);
+      };
+    }
+    void refreshNativePerms();
+    const onVis = () => {
+      if (document.visibilityState === "visible") void refreshNativePerms();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onVis);
+    };
+  }, [native, refreshNativePerms]);
 
   async function enable() {
     const p = await requestNotificationPermission();
     setPerm(p);
   }
   async function enableNative() {
-    const p = await nativeRequestPermission();
-    setNativePerm(p);
-    void nativeExactAlarmState().then(setExactState);
+    await nativeRequestPermission();
+    // Android can resolve the permission request with the pre-dialog
+    // state, so never trust its return value — settle the UI from fresh
+    // OS checks, now and once more shortly after (a grant can land a
+    // beat after the dialog closes).
+    await refreshNativePerms();
+    window.setTimeout(() => void refreshNativePerms(), 700);
   }
   async function test() {
     setTestMsg("");
@@ -2966,6 +3018,17 @@ export function App() {
     }
   }
 
+  // Bumped whenever the settings notification card confirms the OS
+  // notification permission is granted, so the native schedule sync
+  // below re-runs and (re)builds the OS schedule right away instead of
+  // waiting for the next app start or data change.
+  const [permTick, setPermTick] = useState(0);
+  useEffect(() => {
+    const h = () => setPermTick((t) => t + 1);
+    window.addEventListener("amolkhata:notif-perm", h);
+    return () => window.removeEventListener("amolkhata:notif-perm", h);
+  }, []);
+
   // keep the Dhaka date fresh
   useEffect(() => {
     const t = setInterval(() => setTodayISO(isoOf(dhakaNow())), 30000);
@@ -3201,7 +3264,7 @@ export function App() {
       fmtTime,
       bn,
     });
-  }, [user, today, tomorrow, weekDays, calendarDays, hadithNotif, waqtHadith, fastRemind, impDays, lockNames, lockNamesInterval]);
+  }, [user, today, tomorrow, weekDays, calendarDays, hadithNotif, waqtHadith, fastRemind, impDays, lockNames, lockNamesInterval, permTick]);
 
   function handleAuthed(a: AuthResult) {
     freshAuthAtRef.current = Date.now();
