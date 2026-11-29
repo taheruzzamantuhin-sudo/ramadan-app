@@ -459,3 +459,55 @@
     animation: none;
   }
 }
+
+/* Side menu (সাইডবার): the drawer glides in from the left while the
+   backdrop fades in behind it. The drawer is only mounted while open,
+   so the animation replays on every open. */
+@keyframes side-drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes side-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.side-drawer {
+  animation: side-drawer-in 0.28s cubic-bezier(0.32, 0.72, 0.35, 1) both;
+}
+
+.side-backdrop {
+  animation: side-backdrop-in 0.25s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-drawer,
+  .side-backdrop {
+    animation: none;
+  }
+}
+
+/* Dua-tab square menu cards: a soft lift on hover (pointer devices),
+   so the grid feels like a set of polished tiles. */
+.dua-grid-card {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 4px 14px -6px rgba(11, 61, 46, 0.25);
+}
+@media (hover: hover) {
+  .dua-grid-card:hover {
+    box-shadow:
+      inset 0 0 0 1px rgba(201, 162, 39, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 8px 20px -8px rgba(11, 61, 46, 0.35);
+  }
+}

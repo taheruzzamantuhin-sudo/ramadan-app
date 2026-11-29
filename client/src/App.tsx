@@ -470,11 +470,17 @@ const TABS: { id: TabId; label: string; path: string }[] = [
   { id: "settings", label: "সেটিংস", path: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09c0 .68.4 1.3 1 1.55.61.26 1.32.13 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01c.26.6.87 1 1.55 1H21a2 2 0 1 1 0 4h-.09c-.68 0-1.3.4-1.51 1Z" },
 ];
 
+// নিচের ট্যাব বারে মাত্র ৬টি অংশ থাকে — ৯৯ নাম, হিসাব ও সেটিংস সাইড
+// মেনুতে সরে গেছে (সাইড মেনুতে সব ৯টি এন্ট্রিই থাকে)। ৬টি আইটেমে বারের
+// ফাঁক স্বাভাবিকভাবেই বড় ও সমান থাকে, একটা আরেকটার গায়ে লাগে না।
+const BAR_TABS: TabId[] = ["home", "calendar", "amal", "khatam", "quran", "dua"];
+
 function TabBar({ tab, setTab }: { tab: TabId; setTab: (t: TabId) => void }) {
+  const barTabs = TABS.filter((t) => BAR_TABS.includes(t.id));
   return (
     <nav aria-label="প্রধান মেনু" className="tabbar-glass fixed inset-x-0 bottom-0 z-40 border-t border-[var(--border)] pb-safe">
-      <div className="mx-auto grid max-w-2xl grid-cols-9">
-        {TABS.map((t) => (
+      <div className="mx-auto grid max-w-2xl grid-cols-6 px-1">
+        {barTabs.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -486,7 +492,7 @@ function TabBar({ tab, setTab }: { tab: TabId; setTab: (t: TabId) => void }) {
             }`}
           >
             {tab === t.id && (
-              <span aria-hidden="true" className="absolute inset-x-3 top-0 h-[3px] rounded-full bg-[var(--gold)] shadow-[0_0_8px_rgba(201,162,39,0.7)]" />
+              <span aria-hidden="true" className="absolute inset-x-5 top-0 h-[3px] rounded-full bg-[var(--gold)] shadow-[0_0_8px_rgba(201,162,39,0.7)]" />
             )}
             <span className={`flex h-10 w-10 items-center justify-center rounded-2xl transition-all duration-200 ${tab === t.id ? "tab-pill-active scale-105" : "tab-pill-idle"}`}>
               <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -498,6 +504,89 @@ function TabBar({ tab, setTab }: { tab: TabId; setTab: (t: TabId) => void }) {
         ))}
       </div>
     </nav>
+  );
+}
+
+// ---------- side menu (সাইডবার) ----------
+
+// বাম পাশ থেকে খোলা ড্রয়ার — সব ৯টি প্রধান অংশের পূর্ণ নেভিগেশন।
+// নিচের বারে মাত্র ৬টি ট্যাব থাকে; ৯৯ নাম, হিসাব ও সেটিংস শুধু এই
+// মেনু থেকেই খোলে, তাই সক্রিয় অবস্থার হাইলাইটও এখানেই দেখায়।
+// ওপরে ☰ বোতামে খোলে; বাইরে চাপ, ✕ বা Escape-এ বন্ধ হয়।
+function SideMenu({
+  open, onClose, tab, setTab, userName,
+}: {
+  open: boolean;
+  onClose: () => void;
+  tab: TabId;
+  setTab: (t: TabId) => void;
+  userName: string;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="সাইড মেনু">
+      <button
+        type="button"
+        aria-label="মেনু বন্ধ করুন"
+        onClick={onClose}
+        className="side-backdrop absolute inset-0 h-full w-full cursor-default bg-black/50"
+      />
+      <div className="side-drawer absolute inset-y-0 left-0 flex w-[80%] max-w-xs flex-col bg-[var(--surface)] shadow-2xl">
+        <div className="qibla-screen relative px-5 pb-5 pt-6">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="মেনু বন্ধ করুন"
+            className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full text-white/85 ring-1 ring-white/30 transition-colors hover:bg-white/10"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+          <svg width="40" height="40" viewBox="0 0 24 24" fill="var(--gold)" aria-hidden="true">
+            <path d="M20.6 14.2A8.8 8.8 0 0 1 9.8 3.4a.6.6 0 0 0-.8-.8 10.5 10.5 0 1 0 12.4 12.4.6.6 0 0 0-.8-.8Z" />
+          </svg>
+          <p className="font-display-bn mt-2 text-2xl font-bold text-white">আমলখাতা</p>
+          <p className="mt-0.5 text-sm text-slate-300">আসসালামু আলাইকুম, {userName}</p>
+        </div>
+        <nav aria-label="সাইড মেনু" className="flex-1 space-y-1.5 overflow-y-auto p-3">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              aria-current={tab === t.id ? "page" : undefined}
+              onClick={() => {
+                setTab(t.id);
+                onClose();
+              }}
+              className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left font-semibold transition-colors ${
+                tab === t.id
+                  ? "bg-[var(--gold-soft)] text-[var(--accent)] ring-1 ring-[var(--gold)]/60"
+                  : "text-[var(--text)] hover:bg-[var(--sage)]"
+              }`}
+            >
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${tab === t.id ? "tab-pill-active" : "tab-pill-idle"}`}>
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={t.path} />
+                </svg>
+              </span>
+              {t.label}
+              {tab === t.id && <span aria-hidden="true" className="ml-auto h-2 w-2 rounded-full bg-[var(--gold)] shadow-[0_0_6px_rgba(201,162,39,0.8)]" />}
+            </button>
+          ))}
+        </nav>
+        <p className="px-5 pb-5 pt-2 text-center text-xs text-[var(--dim)]">সম্পূর্ণ অফলাইনে চলে — ইন্টারনেট লাগে না</p>
+      </div>
+    </div>
   );
 }
 
@@ -1953,43 +2042,62 @@ function AsmaulHusnaSection() {
 
 type DuaSectionId = "adhkar" | "qadr" | "hadith" | "ashra" | "duas" | "hadith30";
 
-// দোয়া ট্যাবের অংশগুলো — ট্যাবের ওপরে চিপ/সাব-ট্যাব আকারে সাজানো; একবারে
-// শুধু একটি অংশই দেখায়, চিপে চাপলে সেই অংশ খোলে। (আসমাউল হুসনা এখন
-// নিজের আলাদা প্রধান ট্যাবে — তাই এই তালিকায় নেই।) অংশগুলো লুকানো
-// অবস্থায়ও মাউন্ট থাকে, যাতে কাউন্টারসহ কোনো আচরণ বদলে না যায়।
-const DUA_SECTIONS: { id: DuaSectionId; label: string }[] = [
-  { id: "adhkar", label: "আযকার" },
-  { id: "qadr", label: "লাইলাতুল কদর" },
-  { id: "hadith", label: "আজকের হাদিস" },
-  { id: "ashra", label: "আশরার দোয়া" },
-  { id: "duas", label: "দোয়াসমূহ" },
-  { id: "hadith30", label: "৩০ দিনের হাদিস" },
+// দোয়া ট্যাবের অংশগুলো — ট্যাব খুললেই বর্গাকার কার্ডের গ্রিডে সবগুলো
+// একসঙ্গে দেখা যায়; কার্ডে চাপ দিলে সেই অংশ খোলে, "← ফিরুন" বোতামে
+// গ্রিডে ফেরা যায়। (আসমাউল হুসনা এখন নিজের আলাদা প্রধান ট্যাবে — তাই
+// এই তালিকায় নেই।) অংশগুলো লুকানো অবস্থায়ও মাউন্ট থাকে, যাতে
+// কাউন্টারসহ কোনো আচরণ বদলে না যায়।
+const DUA_SECTIONS: { id: DuaSectionId; label: string; path: string }[] = [
+  { id: "adhkar", label: "আযকার", path: "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10ZM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" },
+  { id: "qadr", label: "লাইলাতুল কদর", path: "M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11ZM18.5 3.5l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6Z" },
+  { id: "hadith", label: "আজকের হাদিস", path: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4H6.5A2.5 2.5 0 0 0 4 6.5v13ZM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5M8.5 8h7M8.5 11.5h4.5" },
+  { id: "ashra", label: "আশরার দোয়া", path: "M12 3.5 13.8 8l4.7.4-3.5 3.1 1 4.6L12 13.7l-4 2.4 1-4.6L5.5 8.4 10.2 8Z" },
+  { id: "duas", label: "দোয়াসমূহ", path: "M12 20.5C7 16.5 3 13.3 3 9.6 3 7 5 5 7.5 5c1.7 0 3.4.9 4.5 2.4C13.1 5.9 14.8 5 16.5 5 19 5 21 7 21 9.6c0 3.7-4 6.9-9 10.9Z" },
+  { id: "hadith30", label: "৩০ দিনের হাদিস", path: "M8.5 6H21M8.5 12H21M8.5 18H21M3.6 6h.01M3.6 12h.01M3.6 18h.01" },
 ];
 
 function DuaTab({ today }: { today?: DayInfo }) {
-  const [section, setSection] = useState<DuaSectionId>("adhkar");
+  const [section, setSection] = useState<DuaSectionId | null>(null);
   const hadithIdx = today?.isRamadan ? (today.hijriDay - 1) % 30 : 0;
   const qadrDua = DUAS.find((d) => d.title.includes("লাইলাতুল কদর")) ?? DUAS[3]!;
+  const openLabel = DUA_SECTIONS.find((s) => s.id === section)?.label;
   return (
     <div className="space-y-4">
-      <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="tablist" aria-label="দোয়া ট্যাবের অংশসমূহ">
-        {DUA_SECTIONS.map((s) => (
+      {section === null ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3" aria-label="দোয়া ট্যাবের অংশসমূহ">
+          {DUA_SECTIONS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => setSection(s.id)}
+              aria-label={`${s.label} খুলুন`}
+              className="dua-grid-card flex aspect-square flex-col items-center justify-center gap-2.5 rounded-[var(--radius)] border border-[var(--gold)]/50 bg-[var(--surface)] p-3 text-center shadow-sm transition-transform active:scale-[0.97]"
+            >
+              <span className="tab-pill-active flex h-14 w-14 items-center justify-center rounded-2xl text-[var(--accent)]">
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={s.path} />
+                </svg>
+              </span>
+              <span className="font-display-bn text-[1.05rem] font-semibold leading-snug text-[var(--text)]">{s.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="flex items-center gap-3">
           <button
-            key={s.id}
             type="button"
-            role="tab"
-            aria-selected={section === s.id}
-            onClick={() => setSection(s.id)}
-            className={`shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-sm font-semibold transition-colors ${
-              section === s.id
-                ? "bg-[var(--accent)] text-white shadow ring-1 ring-[var(--gold)]"
-                : "border border-[var(--gold)]/60 bg-[var(--card)] text-[var(--text)]"
-            }`}
+            onClick={() => setSection(null)}
+            aria-label="সব অংশের তালিকায় ফিরুন"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gold)]/60 bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold text-[var(--text)] shadow-sm transition-colors hover:bg-[var(--sage)]"
           >
-            {s.label}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+            ফিরুন
           </button>
-        ))}
-      </div>
+          <p className="font-display-bn text-lg font-semibold text-[var(--accent)]">{openLabel}</p>
+        </div>
+      )}
 
       <div hidden={section !== "adhkar"}>
         <AdhkarSection />
@@ -2700,6 +2808,7 @@ export function App() {
   const queryClient = useQueryClient();
   const [token, setToken] = useState<string>(() => localStorage.getItem("ramadan-app-token") ?? "");
   const [tab, setTab] = useState<TabId>("home");
+  const [menuOpen, setMenuOpen] = useState(false);
   const [quranPara, setQuranPara] = useState<number | null>(null);
   const [qiblaOpen, setQiblaOpen] = useState(false);
   // When the last fresh login/register happened — used to skip the
@@ -3161,14 +3270,26 @@ export function App() {
           )}
           <main className="mx-auto w-full max-w-2xl px-3 pb-28 pt-4 sm:px-4">
             <header className="mb-4">
-              <div className="flex items-center justify-between">
-                <p className="font-display-bn flex items-center gap-2 font-semibold">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="var(--gold)" aria-hidden="true" className="shrink-0">
-                    <path d="M20.6 14.2A8.8 8.8 0 0 1 9.8 3.4a.6.6 0 0 0-.8-.8 10.5 10.5 0 1 0 12.4 12.4.6.6 0 0 0-.8-.8Z" />
-                  </svg>
-                  আসসালামু আলাইকুম, {user.name}
-                </p>
-                <span className="rounded-full bg-[var(--gold-soft)] px-2.5 py-1 text-sm font-semibold text-[var(--accent)] ring-1 ring-[var(--gold)]/50">{findDistrict(user.districtEn).bn}</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setMenuOpen(true)}
+                    aria-label="সাইড মেনু খুলুন"
+                    className="tab-pill-idle flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-[var(--accent)] transition-transform active:scale-95"
+                  >
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M4 7h16M4 12h16M4 17h16" />
+                    </svg>
+                  </button>
+                  <p className="font-display-bn flex min-w-0 items-center gap-2 font-semibold">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="var(--gold)" aria-hidden="true" className="shrink-0">
+                      <path d="M20.6 14.2A8.8 8.8 0 0 1 9.8 3.4a.6.6 0 0 0-.8-.8 10.5 10.5 0 1 0 12.4 12.4.6.6 0 0 0-.8-.8Z" />
+                    </svg>
+                    <span className="truncate">আসসালামু আলাইকুম, {user.name}</span>
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-full bg-[var(--gold-soft)] px-2.5 py-1 text-sm font-semibold text-[var(--accent)] ring-1 ring-[var(--gold)]/50">{findDistrict(user.districtEn).bn}</span>
               </div>
               <div className="gold-divider mt-3" aria-hidden="true" />
             </header>
@@ -3237,6 +3358,7 @@ export function App() {
           {qiblaOpen && (
             <QiblaCompass district={findDistrict(user.districtEn)} onClose={() => setQiblaOpen(false)} />
           )}
+          <SideMenu open={menuOpen} onClose={() => setMenuOpen(false)} tab={tab} setTab={setTab} userName={user.name} />
           <TabBar tab={tab} setTab={setTab} />
         </>
       )}
