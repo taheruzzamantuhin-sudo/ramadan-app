@@ -20,12 +20,21 @@
 // + Fajr−45 min) for Monday/Thursday and Ayyam al-Beed days,
 // important-day alerts (three days ahead for the two Eids, evening
 // before for every occasion), and the lock-screen 99-names card (one
-// silent name card per interval slot for the next 48 hours) — then
+// silent name card per interval slot for the next 24 hours) — then
 // reconciles against what the OS already holds: stale entries are
 // cancelled, missing ones are added, and entries whose time or text
-// changed are replaced. It runs on every app open and whenever the
+// changed are replaced. Entries the OS already holds unchanged are
+// left completely untouched, so a repeat sync registers nothing new
+// with the OS. It runs on every app open and whenever the
 // underlying data or settings change, so the OS schedule is always a
 // fresh copy of the app's own schedule.
+//
+// The pending set is deliberately kept small (day-based entries only
+// 14 days out, the name-card window 24 hours, scheduling in batches
+// of 50): an app holding many hundreds of exact alarms can be killed
+// by Android / aggressive OEM power managers while sitting in the
+// background, and every alarm firing wakes the plugin's receiver
+// over the whole persisted set.
 
 import { Capacitor } from "@capacitor/core";
 import {
@@ -290,6 +299,21 @@ interface Wanted {
   group?: string;
 }
 
+/** Day-based notifications (daily hadith, waqt hadiths, special-fast
+ *  reminders) are pre-scheduled at most this far ahead. The sync
+ *  re-runs on every app open, so the window refills long before it
+ *  could run out — while the OS pending-alarm count stays far below
+ *  the level where Android / OEM power managers start choking on an
+ *  app's alarm set. (The Ramadan Sehri alarm and the sparse
+ *  important-day alerts are exempt: at most ~30 and ~10 entries.) */
+const DAY_HORIZON_MS = 14 * 86400000;
+
+/** Notifications per LocalNotifications.schedule()/cancel() call.
+ *  One giant batch of hundreds is a heavy IPC + persistence operation
+ *  on a low-end phone; small batches fail independently and never
+ *  abort the rest of the sync. */
+const SCHEDULE_BATCH = 50;
+
 // ---------- lock-screen 99-names sequence state ----------
 // The (slot, index) anchor lives on the device so the 1→99 sequence
 // continues where it left off across app opens and phone restarts.
@@ -332,6 +356,7 @@ function localMs(dateISO: string, hhmm: string): number | null {
 function buildWanted(input: NativeSyncInput): Wanted[] {
   const out: Wanted[] = [];
   const now = Date.now();
+  const horizon = now + DAY_HORIZON_MS;
   const seen = new Set<string>();
   for (const day of input.days) {
     if (!day?.dateISO || seen.has(day.dateISO)) continue;
@@ -343,7 +368,7 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
           day.dateISO,
           slot.id === "morning" ? KIND_HADITH_MORNING : KIND_HADITH_EVENING,
         );
-        if (slot.atMs > now) {
+        if (slot.atMs > now && slot.atMs <= horizon) {
           out.push({
             id,
             title: n.title,
@@ -361,7 +386,7 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
         const kind = KIND_WAQT[wi];
         if (kind === undefined) return;
         const atMs = localMs(day.dateISO, day.timings[w.key]);
-        if (atMs === null || atMs <= now) return;
+        if (atMs === null || atMs <= now || atMs > horizon) return;
         const h =
           PRAYER_HADITHS[
             prayerHadithIndex(epochDayOf(day.dateISO), wi, PRAYER_HADITHS.length)
@@ -405,7 +430,7 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
         const eveBase = localMs(day.dateISO, "19:30");
         if (eveBase !== null) {
           const eveMs = eveBase - 86400000;
-          if (eveMs > now) {
+          if (eveMs > now && eveMs <= horizon) {
             out.push({
               id: idFor(day.dateISO, KIND_FAST_EVE),
               title: "আগামীকাল বিশেষ রোজা",
@@ -420,7 +445,7 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
           const [y = 2027, mo = 1, d = 1] = day.dateISO.split("-").map(Number);
           const fajrMs = Date.UTC(y, mo - 1, d, Number(m[1]) - 6, Number(m[2]), 0);
           const atMs = fajrMs - 45 * 60000;
-          if (atMs > now) {
+          if (atMs > now && atMs <= horizon) {
             out.push({
               id: idFor(day.dateISO, KIND_FAST_SEHRI),
               title: "সেহরির রিমাইন্ডার — বিশেষ রোজা",
@@ -460,7 +485,7 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
   }
   if (input.lockNamesEnabled) {
     // Lock-screen 99-names card: one silent notification per interval
-    // slot for the next 48 hours, each carrying just one Bangla name
+    // slot for the next 24 hours, each carrying just one Bangla name
     // ("❤️ আর-রাহমান"). The slots are time-based (not day-based), so
     // they are planned here after the day loop; the persisted anchor
     // keeps the 1→99→1 sequence continuous across syncs. All cards
@@ -486,52 +511,105 @@ function buildWanted(input: NativeSyncInput): Wanted[] {
   return out;
 }
 
+/** True when an OS-pending notification already matches the wanted
+ *  entry — same fire time (small tolerance: the plugin may round-trip
+ *  the Date) and same title/body where the OS reports them. Matching
+ *  entries are left untouched, which is what makes repeat syncs
+ *  idempotent. */
+function sameEntry(p: LocalNotificationSchema, w: Wanted): boolean {
+  const at = p.schedule?.at;
+  if (!at) return false;
+  const ms =
+    at instanceof Date
+      ? at.getTime()
+      : new Date(at as unknown as string).getTime();
+  if (!Number.isFinite(ms) || Math.abs(ms - w.atMs) > 1500) return false;
+  if (p.title !== undefined && p.title !== w.title) return false;
+  if (p.body !== undefined && p.body !== w.body) return false;
+  return true;
+}
+
+// Overlapping syncs (data changes, foreground returns and the
+// permission-grant signal can all land within the same second) would
+// multiply the OS alarm churn for nothing — coalesce them.
+let syncInFlight = false;
+
 /**
  * Reconciles the OS-level pending notifications with the app's schedule.
  * Returns how many notifications are now scheduled with the OS, or -1 when
- * not in the native shell / permission missing / anything failed (the web
- * fallback timers keep working regardless).
+ * not in the native shell / permission missing / a sync is already
+ * running / anything failed (the web fallback timers keep working
+ * regardless). Nothing in here may throw: every plugin call is guarded,
+ * and scheduling/cancelling happens in small batches so one bad batch
+ * never aborts the rest.
  */
 export async function syncNativeSchedule(
   input: NativeSyncInput,
 ): Promise<number> {
   if (!isNativeShell()) return -1;
-  if ((await nativeCheckPermission()) !== "granted") return -1;
+  if (syncInFlight) return -1;
+  syncInFlight = true;
   try {
+    if ((await nativeCheckPermission()) !== "granted") return -1;
     await ensureChannels();
     const wanted = buildWanted(input);
     const wantedById = new Map(wanted.map((w) => [w.id, w]));
 
-    const pending = await LocalNotifications.getPending();
+    let pending: LocalNotificationSchema[] = [];
+    try {
+      pending = (await LocalNotifications.getPending()).notifications ?? [];
+    } catch {
+      pending = [];
+    }
+    const pendingById = new Map(pending.map((p) => [p.id, p]));
 
     // Cancel anything the OS holds that we no longer want (our ids only —
     // the id arithmetic marks them: epochDay*10 + kind 0..9, plus the
     // important-day epochDay*100 + 10 + slot space).
-    const toCancel = pending.notifications
+    const toCancel = pending
       .filter((p) => isOurId(p.id) && !wantedById.has(p.id))
       .map((p) => ({ id: p.id }));
-    if (toCancel.length > 0) {
-      await LocalNotifications.cancel({ notifications: toCancel });
+    for (let i = 0; i < toCancel.length; i += SCHEDULE_BATCH) {
+      try {
+        await LocalNotifications.cancel({
+          notifications: toCancel.slice(i, i + SCHEDULE_BATCH),
+        });
+      } catch {
+        // one bad batch must not abort the sync
+      }
     }
 
-    // Re-scheduling every wanted entry is simplest and always consistent:
-    // the plugin replaces a pending notification scheduled again with the
-    // same id, so changed times/text refresh in place. Days are deduped
-    // by date, so the set stays in the low hundreds at most.
-    const toSchedule: LocalNotificationSchema[] = wanted.map((w) => ({
-      id: w.id,
-      title: w.title,
-      body: w.body,
-      channelId: w.channelId,
-      ...(w.group ? { group: w.group } : {}),
-      schedule: { at: new Date(w.atMs), allowWhileIdle: true },
-    }));
-    if (toSchedule.length > 0) {
-      await LocalNotifications.schedule({ notifications: toSchedule });
+    // Schedule only what is missing or changed. Entries the OS already
+    // holds with the same time and text are skipped, so re-running the
+    // sync on every app open / foreground return registers nothing new
+    // with the OS instead of re-registering hundreds of alarms.
+    const toSchedule: LocalNotificationSchema[] = [];
+    for (const w of wanted) {
+      const p = pendingById.get(w.id);
+      if (p && sameEntry(p, w)) continue;
+      toSchedule.push({
+        id: w.id,
+        title: w.title,
+        body: w.body,
+        channelId: w.channelId,
+        ...(w.group ? { group: w.group } : {}),
+        schedule: { at: new Date(w.atMs), allowWhileIdle: true },
+      });
+    }
+    for (let i = 0; i < toSchedule.length; i += SCHEDULE_BATCH) {
+      try {
+        await LocalNotifications.schedule({
+          notifications: toSchedule.slice(i, i + SCHEDULE_BATCH),
+        });
+      } catch {
+        // keep going with the remaining batches
+      }
     }
     return wanted.length;
   } catch {
     return -1;
+  } finally {
+    syncInFlight = false;
   }
 }
 
