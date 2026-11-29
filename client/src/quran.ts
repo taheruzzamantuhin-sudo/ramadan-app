@@ -4,13 +4,11 @@
 //   ./quran/meta.ts          — SURAHS / PARAS মেটাডেটা
 //   ./quran/surah-<n>.json   — প্রতি সূরার আরবি + বাংলা অর্থ + উচ্চারণ
 //
-// অডিও: প্রতি আয়াতের তিলাওয়াত (মিশারি আল-আফাসি) অ্যাপের ভেতরেই বান্ডল
-// করা থাকে — বিল্ডের সময় scripts/bundle-quran-audio.mjs CDN-এর 64 kbps
-// MP3 নামিয়ে Opus mono 12 kbps-এ ট্রান্সকোড করে বান্ডলে
-// quran-audio/<g>.opus (মোট ৬২৩৬ ফাইল, ~১৬৪ MB) হিসেবে বসায়।
-// প্লেয়ার ডুয়াল: নেট থাকলে CDN-এর মূল 64 kbps MP3 স্ট্রিম বাজে
-// (পরিষ্কার), না থাকলে/স্ট্রিম ব্যর্থ হলে বান্ডল Opus নিজে থেকে চলে
-// — সূরা ও পারা দুই মোডেই (QuranTab.tsx-এর startSource দেখুন)।
+// অডিও: প্রতি আয়াতের তিলাওয়াত (মিশারি আল-আফাসি) শুধু অনলাইন স্ট্রিম
+// — CDN-এর 64 kbps MP3 (নিচে audioUrl দেখুন)। অ্যাপে কোনো অডিও বান্ডল
+// থাকে না, তাই তিলাওয়াত শুনতে ইন্টারনেট লাগে; পড়ার সব টেক্সট (আরবি,
+// বাংলা অর্থ, উচ্চারণ) আগের মতোই সম্পূর্ণ অফলাইন — সূরা ও পারা দুই
+// মোডেই (QuranTab.tsx-এর startStream দেখুন)।
 
 import { PARAS, SURAHS } from "./quran/meta";
 import { SURAH_LOADERS } from "./quran/loaders";
@@ -103,16 +101,4 @@ export async function loadPara(para: number): Promise<ParaAyah[]> {
 /** গ্লোবাল আয়াত নম্বর থেকে স্ট্রিমিং MP3 URL (আল-আফাসি, 64kbps)। */
 export function audioUrl(g: number): string {
   return `https://cdn.islamic.network/quran/audio/64/ar.alafasy/${g}.mp3`;
-}
-
-
-/**
- * গ্লোবাল আয়াত নম্বর থেকে অ্যাপে বান্ডল করা লোকাল অডিওর পথ
- * (Opus mono 12 kbps — বিল্ডের সময় বান্ডলে বসানো, দেখুন
- * scripts/bundle-quran-audio.mjs)। আপেক্ষিক পথ: ওয়েব বান্ডলের রুট
- * থেকে quran-audio/ ফোল্ডারে থাকে, Capacitor শেল ও ওয়েব দুটোতেই
- * একইভাবে পাওয়া যায়। ইন্টারনেট ছাড়াই চলে।
- */
-export function bundledAudioUrl(g: number): string {
-  return `quran-audio/${g}.opus`;
 }

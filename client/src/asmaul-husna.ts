@@ -27,13 +27,6 @@ export interface AsmaulName {
 export const ASMAUL_ONLINE_URL =
   "https://amolkhata-audio.pages.dev/asmaul-husna/asmaul-husna.mp3";
 
-/**
- * অ্যাপে বান্ডল করা অফলাইন অডিওর পথ (Opus mono 32 kbps — বিল্ডের সময়
- * বান্ডলে বসানো, দেখুন scripts/bundle-asmaul-audio.mjs)। আপেক্ষিক পথ:
- * ওয়েব বান্ডলের রুট থেকে asmaul-husna/ ফোল্ডারে থাকে। নেট ছাড়াই চলে।
- */
-export const ASMAUL_OFFLINE_URL = "asmaul-husna/asmaul-husna.opus";
-
 export const ASMAUL_HUSNA: AsmaulName[] = [
   { arabic: "الرَّحْمَٰنُ", bn: "আর-রাহমান", meaning: "পরম দয়ালু" },
   { arabic: "الرَّحِيمُ", bn: "আর-রাহিম", meaning: "অতীব মেহেরবান, পরম দয়াময়" },

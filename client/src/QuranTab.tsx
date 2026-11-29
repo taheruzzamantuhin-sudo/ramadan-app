@@ -1,7 +1,7 @@
 // আল-কুরআন ট্যাব — পারা ও সূরা অনুযায়ী তিলাওয়াত পাঠ, আয়াতভিত্তিক
-// অডিও, বাংলা অর্থ ও উচ্চারণসহ। অডিও ডুয়াল: নেট থাকলে CDN থেকে
-// পরিষ্কার স্ট্রিম (64 kbps), না থাকলে/ব্যর্থ হলে অ্যাপে বান্ডল করা
-// Opus — নিজে থেকে বদলে যায়। শেষ-পড়া বুকমার্ক ও প্রিয় আয়াত
+// অডিও, বাংলা অর্থ ও উচ্চারণসহ। তিলাওয়াতের অডিও শুধু অনলাইন স্ট্রিম
+// (CDN, 64 kbps) — শুনতে ইন্টারনেট লাগে; পড়ার সব টেক্সট সম্পূর্ণ
+// অফলাইন। শেষ-পড়া বুকমার্ক ও প্রিয় আয়াত
 // ডিভাইসেই থাকে (./quran-marks.ts)। ডেটা ও অডিও লজিক: ./quran.ts
 
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,7 +9,6 @@ import { KHATAM_PLAN } from "./content";
 import {
   SURAHS,
   audioUrl,
-  bundledAudioUrl,
   loadPara,
   loadSurah,
   type ParaAyah,
@@ -55,6 +54,7 @@ interface NowPlaying {
 }
 
 const AUDIO_ERROR_TEXT = "অডিও চালু হয়নি — আবার চেষ্টা করুন";
+const NO_NET_TEXT = "তিলাওয়াত শুনতে ইন্টারনেট সংযোগ লাগবে";
 
 export default function QuranTab({
   initialPara,
@@ -100,12 +100,6 @@ export default function QuranTab({
   const [nowPlaying, setNowPlaying] = useState<NowPlaying | null>(null);
   const [paused, setPaused] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
-  // কোন উৎস থেকে বাজছে: অনলাইন স্ট্রিম নাকি অ্যাপের বান্ডল অডিও
-  const [audioSource, setAudioSource] = useState<"online" | "offline" | null>(
-    null,
-  );
-  const streamActiveRef = useRef(false);
-  const fallbackForRef = useRef(-1);
   const nowPlayingRef = useRef<NowPlaying | null>(null);
   const queueRef = useRef<ParaAyah[]>([]);
   const playTokenRef = useRef(0);
@@ -270,53 +264,44 @@ export default function QuranTab({
     }
     setNowPlaying(null);
     setPaused(false);
-    setAudioSource(null);
-    streamActiveRef.current = false;
   }
 
   /**
-   * একটি আয়াত নির্দিষ্ট উৎস থেকে চালায়। ডুয়াল সিস্টেম: নেট থাকলে
-   * প্রথমে CDN স্ট্রিম (পরিষ্কার 64 kbps); স্ট্রিম চালু না হলে নিজে
-   * থেকে অ্যাপের বান্ডল Opus-এ ফলব্যাক। নেট না থাকলে সরাসরি বান্ডল।
+   * একটি আয়াত অনলাইন স্ট্রিম থেকে চালায় (CDN, 64 kbps)। তিলাওয়াত
+   * এখন শুধু অনলাইন — অ্যাপে কোনো অডিও বান্ডল থাকে না। নেট না থাকলে
+   * বা স্ট্রিম ব্যর্থ হলে পরিষ্কার বার্তা দেখায়; কোনো ফলব্যাক নেই।
    */
-  async function startSource(
-    ayah: ParaAyah,
-    source: "online" | "offline",
-    token: number,
-  ) {
+  async function startStream(ayah: ParaAyah, token: number) {
     const audio = audioRef.current;
     if (!audio) return;
-    streamActiveRef.current = source === "online";
-    setAudioSource(source);
-    audio.src = source === "online" ? audioUrl(ayah.g) : bundledAudioUrl(ayah.g);
+    audio.src = audioUrl(ayah.g);
     try {
       await audio.play();
     } catch {
       if (token !== playTokenRef.current) return;
-      if (source === "online") {
-        fallbackForRef.current = ayah.g;
-        await startSource(ayah, "offline", token);
-      } else {
-        setAudioError(AUDIO_ERROR_TEXT);
-      }
+      setAudioError(
+        typeof navigator !== "undefined" && navigator.onLine === false
+          ? NO_NET_TEXT
+          : AUDIO_ERROR_TEXT,
+      );
     }
   }
 
   async function playAt(index: number) {
     const ayah = queueRef.current[index];
     if (!ayah) return;
+    // নেট না থাকলে স্ট্রিম চেষ্টাই নয় — সরাসরি বার্তা দেখায়।
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setAudioError(NO_NET_TEXT);
+      return;
+    }
     const token = ++playTokenRef.current;
     setAudioError(null);
     setNowPlaying({ index, ayah });
     setFocusIdx(index);
     setPaused(false);
     markRead(ayah);
-    fallbackForRef.current = -1;
-    // navigator.onLine false হলে সরাসরি বান্ডল; true হলেও স্ট্রিম
-    // ব্যর্থ হলে startSource নিজে ফলব্যাক করে।
-    const online =
-      typeof navigator === "undefined" || navigator.onLine !== false;
-    await startSource(ayah, online ? "online" : "offline", token);
+    await startStream(ayah, token);
   }
 
   function toggleAyah(index: number, ayah: ParaAyah) {
@@ -376,20 +361,13 @@ export default function QuranTab({
   }
 
   function handleAudioError() {
-    const current = nowPlayingRef.current;
-    if (!current) return;
-    // স্ট্রিম লোড/চলতে গিয়ে ব্যর্থ হলে একই আয়াতের বান্ডল অডিওতে
-    // নিজে থেকে বদলে যায় (একবারই — লুপ এড়াতে)।
-    if (
-      streamActiveRef.current &&
-      fallbackForRef.current !== current.ayah.g
-    ) {
-      fallbackForRef.current = current.ayah.g;
-      const token = ++playTokenRef.current;
-      void startSource(current.ayah, "offline", token);
-      return;
-    }
-    setAudioError(AUDIO_ERROR_TEXT);
+    if (!nowPlayingRef.current) return;
+    // তিলাওয়াত শুধু অনলাইন — স্ট্রিম ব্যর্থ হলে পরিষ্কার বার্তা।
+    setAudioError(
+      typeof navigator !== "undefined" && navigator.onLine === false
+        ? NO_NET_TEXT
+        : AUDIO_ERROR_TEXT,
+    );
   }
 
   // চলমান আয়াতের কার্ড স্ক্রিনের মাঝখানে আনা
@@ -785,14 +763,12 @@ export default function QuranTab({
 
             {showParaNote && (
               <p className="px-2 pt-2 text-center text-xs leading-relaxed text-[var(--dim)]">
-                নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
-                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
+                তিলাওয়াত অনলাইনে বাজে — শুনতে ইন্টারনেট সংযোগ লাগবে। পড়া সবসময় অফলাইনেই পড়া যাবে।
               </p>
             )}
             {showSurahNote && (
               <p className="px-2 pt-2 text-center text-xs leading-relaxed text-[var(--dim)]">
-                নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
-                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
+                তিলাওয়াত অনলাইনে বাজে — শুনতে ইন্টারনেট সংযোগ লাগবে। পড়া সবসময় অফলাইনেই পড়া যাবে।
               </p>
             )}
           </div>
@@ -895,14 +871,12 @@ export default function QuranTab({
               </article>
               {showParaNote && (
                 <p className="px-2 pt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
-                  নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
-                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
+                  তিলাওয়াত অনলাইনে বাজে — শুনতে ইন্টারনেট সংযোগ লাগবে। পড়া সবসময় অফলাইনেই পড়া যাবে।
                 </p>
               )}
               {showSurahNote && (
                 <p className="px-2 pt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
-                  নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
-                অ্যাপের ভেতরের অডিও নিজে থেকে চলবে।
+                  তিলাওয়াত অনলাইনে বাজে — শুনতে ইন্টারনেট সংযোগ লাগবে। পড়া সবসময় অফলাইনেই পড়া যাবে।
                 </p>
               )}
             </div>
@@ -932,13 +906,9 @@ export default function QuranTab({
                 >
                   সূরা {surahMeta(nowPlaying.ayah.surah)?.bn ?? bn(nowPlaying.ayah.surah)}
                   {" • "}আয়াত {bn(nowPlaying.ayah.i)}
-                  {audioSource && (
-                    <span className="block truncate text-xs font-normal text-white/70">
-                      {audioSource === "online"
-                        ? "🌐 অনলাইন তিলাওয়াত"
-                        : "📱 অ্যাপের অডিও (অফলাইন)"}
-                    </span>
-                  )}
+                  <span className="block truncate text-xs font-normal text-white/70">
+                    🌐 অনলাইন তিলাওয়াত
+                  </span>
                   {audioError && (
                     <span className="block truncate text-xs font-normal text-red-200">
                       {audioError}
@@ -1131,8 +1101,7 @@ export default function QuranTab({
           )}
 
           <p className="px-2 pt-4 text-center text-xs leading-relaxed text-[var(--dim)]">
-            নেট থাকলে পরিষ্কার অনলাইন তিলাওয়াত বাজবে; নেট না থাকলে
-            অ্যাপের ভেতরের অডিও নিজে থেকে চলবে — ডাউনলোড লাগবে না।
+            তিলাওয়াত অনলাইনে বাজে — শুনতে ইন্টারনেট সংযোগ লাগবে। পড়া সবসময় অফলাইনেই পড়া যাবে।
           </p>
         </div>
       )}

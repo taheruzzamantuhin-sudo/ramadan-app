@@ -38,7 +38,7 @@ import QiblaCompass from "./QiblaCompass";
 import { EVENING_ADHKAR, MORNING_ADHKAR, type AdhkarItem } from "./adhkar";
 import { specialFastForDay, specialFastLabel } from "./fasting-days";
 import { importantDayForDay, importantDayLabel } from "./important-days";
-import { ASMAUL_HUSNA, ASMAUL_OFFLINE_URL, ASMAUL_ONLINE_URL } from "./asmaul-husna";
+import { ASMAUL_HUSNA, ASMAUL_ONLINE_URL } from "./asmaul-husna";
 import heroImg from "./assets/media-generation-ramadan-hero-0-dc19abcf-fa4f-498d-a1b9-adca3aa3bdef.webp";
 import mosqueImg from "./assets/mosque-dusk.jpg";
 
@@ -1896,15 +1896,10 @@ function AsmaulHusnaSection() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
-  // কোন উৎস বাজছে: নেট থাকলে পরিষ্কার অনলাইন স্ট্রিম, না থাকলে বান্ডল
-  // করা অফলাইন ফাইল। অনলাইন উৎস ব্যর্থ হলে নিজে থেকে অফলাইনে বদলে যায়।
-  const [mode, setMode] = useState<"online" | "offline">(() => (navigator.onLine ? "online" : "offline"));
+  // তিলাওয়াত শুধু অনলাইন স্ট্রিম — অ্যাপে কোনো অডিও বান্ডল থাকে না।
   const [cur, setCur] = useState(0);
   const [dur, setDur] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
-  const fallbackTriedRef = useRef(false);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -1913,34 +1908,35 @@ function AsmaulHusnaSection() {
     };
   }, []);
 
-  function playFrom(m: "online" | "offline") {
+  function playOnline() {
     const audio = audioRef.current;
     if (!audio) return;
-    setMode(m);
-    modeRef.current = m;
     setError(null);
-    audio.src = m === "online" ? ASMAUL_ONLINE_URL : ASMAUL_OFFLINE_URL;
+    audio.src = ASMAUL_ONLINE_URL;
     void audio.play().catch(() => handleSourceError());
   }
 
   function handleSourceError() {
-    // অনলাইন উৎসে সমস্যা হলে একবার অফলাইন অনুলিপি চেষ্টা করা হয়।
-    if (modeRef.current === "online" && !fallbackTriedRef.current) {
-      fallbackTriedRef.current = true;
-      playFrom("offline");
-      return;
-    }
+    // তিলাওয়াত শুধু অনলাইন — নেট না থাকলে সেই বার্তাই দেখায়।
     setPlaying(false);
-    setError("অডিও চালানো যাচ্ছে না — আবার চেষ্টা করুন।");
+    setError(
+      typeof navigator !== "undefined" && navigator.onLine === false
+        ? "তিলাওয়াত শুনতে ইন্টারনেট সংযোগ লাগবে।"
+        : "অডিও চালানো যাচ্ছে না — আবার চেষ্টা করুন।",
+    );
   }
 
   function togglePlay() {
     const audio = audioRef.current;
     if (!audio) return;
     if (!started) {
+      // নেট না থাকলে স্ট্রিম চেষ্টাই নয় — সরাসরি বার্তা দেখায়।
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setError("তিলাওয়াত শুনতে ইন্টারনেট সংযোগ লাগবে।");
+        return;
+      }
       setStarted(true);
-      fallbackTriedRef.current = false;
-      playFrom(navigator.onLine ? "online" : "offline");
+      playOnline();
       return;
     }
     if (audio.paused) {
@@ -1962,7 +1958,7 @@ function AsmaulHusnaSection() {
     <Card>
       <SectionTitle>আসমাউল হুসনা — আল্লাহর ৯৯ নাম</SectionTitle>
       <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-        নবীজি (সা.) বলেছেন, আল্লাহর ৯৯টি নাম রয়েছে; যে ব্যক্তি সেগুলো মুখস্থ ও সংরক্ষণ করবে, সে জান্নাতে প্রবেশ করবে (বুখারি, মুসলিম)। নামগুলো পড়ুন অর্থসহ, আর পুরো তিলাওয়াত শুনুন — নেট থাকলে পরিষ্কার অনলাইন অডিও, না থাকলে অ্যাপের ভেতরের অফলাইন অডিও নিজে থেকে বাজবে।
+        নবীজি (সা.) বলেছেন, আল্লাহর ৯৯টি নাম রয়েছে; যে ব্যক্তি সেগুলো মুখস্থ ও সংরক্ষণ করবে, সে জান্নাতে প্রবেশ করবে (বুখারি, মুসলিম)। নামগুলো পড়ুন অর্থসহ (পড়া সবসময় অফলাইনেই যাবে), আর পুরো তিলাওয়াত শুনুন অনলাইনে — শুনতে ইন্টারনেট সংযোগ লাগবে।
       </p>
 
       <div className="mt-3 rounded-lg bg-[var(--night)] p-4 text-white">
@@ -1978,11 +1974,7 @@ function AsmaulHusnaSection() {
           <div className="min-w-0">
             <p className="font-semibold text-[var(--gold)]">৯৯ নামের তিলাওয়াত</p>
             <p className="text-sm text-slate-300">
-              {started
-                ? mode === "online"
-                  ? "বাজছে: অনলাইন (পরিষ্কার)"
-                  : "বাজছে: অফলাইন (অ্যাপের ভেতরের অডিও)"
-                : "শুনতে প্লে বোতাম চাপুন"}
+              {started ? "বাজছে: অনলাইন তিলাওয়াত" : "শুনতে প্লে বোতাম চাপুন"}
             </p>
           </div>
           <span className="ml-auto shrink-0 text-sm tabular-nums text-slate-300">
