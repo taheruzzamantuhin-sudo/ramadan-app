@@ -15,13 +15,17 @@ import {
   type SurahMeta,
 } from "./quran";
 import {
+  clearPlayback,
   isFav,
   readFavs,
   readLastRead,
+  readPlayback,
   saveLastRead,
+  savePlayback,
   toggleFav,
   type FavAyah,
   type LastRead,
+  type PlaybackState,
 } from "./quran-marks";
 
 // ---------- helpers ----------
@@ -105,6 +109,23 @@ export default function QuranTab({
   const playTokenRef = useRef(0);
   const ayahRefs = useRef(new Map<number, HTMLElement>());
 
+  // ----- তিলাওয়াতের অবস্থান সংরক্ষণ ও পুনরুদ্ধার -----
+  // প্লেয়ারের অবস্থা (কোন সূরা/পারা, কোন আয়াত, ক্লিপের কত সেকেন্ড)
+  // localStorage-এ থাকে (quran-marks.ts)। ব্যবহারকারী অন্য অ্যাপে গেলে
+  // বা সিস্টেম অ্যাপটি বন্ধ করে দিলেও ফিরে এসে প্লেয়ার ঠিক সেই
+  // আয়াতের সেই জায়গায় থেমে থাকে — চাপ দিলেই সেখান থেকে চলবে।
+  // মাউন্টের সময় একবারই পড়া হয়; পুনরুদ্ধার একবারই ঘটে।
+  const savedPlaybackRef = useRef<PlaybackState | null | undefined>(
+    undefined,
+  );
+  if (savedPlaybackRef.current === undefined) {
+    savedPlaybackRef.current = readPlayback();
+  }
+  // পুনরুদ্ধার চলাকালে: কোন আয়াতে (g) কত সেকেন্ডে সিক করতে হবে
+  const pendingSeekRef = useRef<{ g: number; t: number } | null>(null);
+  // timeupdate থেকে সংরক্ষণ থ্রটল করার জন্য শেষ সংরক্ষণের সময়
+  const lastSaveRef = useRef(0);
+
   // ----- বুকমার্ক: শেষ-পড়া ও প্রিয় আয়াত (ডিভাইসে সংরক্ষিত) -----
   const [lastRead, setLastRead] = useState<LastRead | null>(() =>
     readLastRead(),
@@ -135,6 +156,26 @@ export default function QuranTab({
     }
     onConsumeInitialPara?.();
   }, [initialPara, onConsumeInitialPara]);
+
+  // ----- সংরক্ষিত তিলাওয়াতের অবস্থানে ফেরা (মাউন্টে একবার) -----
+  // আগের সেশনে তিলাওয়াত যেখানে থেমেছিল, অ্যাপ আবার খুললে সেই
+  // সূরা/পারাটি খুলে দেওয়া হয়; ডেটা লোড হলেই (নিচের ইফেক্টে) প্লেয়ার
+  // সেই আয়াতের ঠিক সেই জায়গায় থেমে থাকবে। খতম-প্ল্যানের ডিপ-লিংক
+  // এলে সেটাই প্রাধান্য পায় — তখন পুনরুদ্ধার হয় না।
+  const restoreNavDoneRef = useRef(false);
+  useEffect(() => {
+    if (restoreNavDoneRef.current) return;
+    restoreNavDoneRef.current = true;
+    if (initialPara != null) return;
+    const saved = savedPlaybackRef.current;
+    if (!saved) return;
+    setView(
+      saved.kind === "surah"
+        ? { kind: "surah", n: saved.n }
+        : { kind: "para", para: saved.n },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ----- load reading data -----
   useEffect(() => {
@@ -252,10 +293,137 @@ export default function QuranTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusIdx, focus, reading]);
 
+  // ----- প্লেব্যাক অবস্থান: সংরক্ষণ -----
+
+  /**
+   * বর্তমান প্লেয়ার অবস্থা localStorage-এ লিখে রাখে। শুধু তখনই লেখে
+   * যখন চলমান আয়াতটি বর্তমান ভিউয়ের লোড-হওয়া তালিকাতেই আছে (ভিউ
+   * বদলে গেলে পুরনো অবস্থা নতুন ভিউয়ের নামে লেখা হয় না)। ক্লিপ
+   * স্বাভাবিকভাবে শেষ হয়ে গেলে (ended) সংরক্ষণ হয় না — শেষ আয়াত
+   * শেষ হলে handleEnded সংরক্ষিত অবস্থান মুছে দেয়।
+   */
+  function persistPlayback() {
+    const current = nowPlayingRef.current;
+    const audio = audioRef.current;
+    const v = viewRef.current;
+    // readyState 0 মানে src বদলাচ্ছে/সরানো হয়েছে — ওই মুহূর্তের
+    // currentTime নির্ভরযোগ্য নয়, সংরক্ষণ করা হয় না।
+    if (!current || !audio || audio.ended || audio.readyState === 0) return;
+    if (v.kind !== "surah" && v.kind !== "para") return;
+    const idx = queueRef.current.findIndex((a) => a.g === current.ayah.g);
+    if (idx < 0) return;
+    savePlayback({
+      kind: v.kind,
+      n: v.kind === "surah" ? v.n : v.para,
+      g: current.ayah.g,
+      index: idx,
+      t: Math.max(0, audio.currentTime || 0),
+    });
+    lastSaveRef.current = Date.now();
+  }
+  const persistRef = useRef(persistPlayback);
+  persistRef.current = persistPlayback;
+
+  /** timeupdate থেকে থ্রটলসহ সংরক্ষণ (প্রতি ২ সেকেন্ডে সর্বোচ্চ একবার)। */
+  function handleTimeUpdate() {
+    const now = Date.now();
+    if (now - lastSaveRef.current < 2000) return;
+    persistPlayback();
+  }
+
+  // অ্যাপ ব্যাকগ্রাউন্ডে গেলে / পেজ লুকালে / বন্ধ হলে তখনকার অবস্থান
+  // সংরক্ষণ — প্রসেস মরে গেলেও ফিরে এসে ঠিক সেখান থেকেই শুরু হবে।
+  useEffect(() => {
+    const save = () => persistRef.current();
+    const onVis = () => {
+      if (document.visibilityState === "hidden") save();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("pagehide", save);
+    window.addEventListener("beforeunload", save);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("pagehide", save);
+      window.removeEventListener("beforeunload", save);
+      save();
+    };
+  }, []);
+
+  // ----- প্লেব্যাক অবস্থান: পুনরুদ্ধার প্রয়োগ -----
+  // পুনরুদ্ধারের জন্য খোলা সূরা/পারার ডেটা লোড হলেই প্লেয়ারকে সেই
+  // আয়াতে বসানো হয়: nowPlaying ও ফোকাস সেই আয়াতে, অডিওর src ওই
+  // আয়াতের ক্লিপ, আর মেটাডেটা এলেই currentTime সংরক্ষিত সেকেন্ডে —
+  // সব থেমে থাকা (paused) অবস্থায়; চালানো ব্যবহারকারীর চাপেই হবে।
+  useEffect(() => {
+    const saved = savedPlaybackRef.current;
+    if (!saved || !reading) return;
+    const v = view;
+    if (v.kind !== saved.kind) return;
+    const vn = v.kind === "surah" ? v.n : v.kind === "para" ? v.para : null;
+    if (vn !== saved.n) return;
+    // একবারই প্রয়োগ হয়; পরে ব্যবহারকারী নিজে যা করবেন তাই থাকবে।
+    savedPlaybackRef.current = null;
+    let idx = reading.ayahs.findIndex((a) => a.g === saved.g);
+    if (
+      idx < 0 &&
+      saved.index >= 0 &&
+      saved.index < reading.ayahs.length &&
+      reading.ayahs[saved.index]?.g === saved.g
+    ) {
+      idx = saved.index;
+    }
+    if (idx < 0) {
+      // সংরক্ষিত আয়াত এই তালিকায় নেই — অবস্থান আর কাজের নয়।
+      clearPlayback();
+      return;
+    }
+    const ayah = reading.ayahs[idx];
+    if (!ayah) return;
+    pendingSeekRef.current = { g: saved.g, t: saved.t };
+    setNowPlaying({ index: idx, ayah });
+    setFocusIdx(idx);
+    setPaused(true);
+    const audio = audioRef.current;
+    if (audio) {
+      audio.src = audioUrl(ayah.g);
+      audio.load();
+      if (audio.readyState >= 1) applyPendingSeek();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reading, view]);
+
+  /** মেটাডেটা লোড হলে সংরক্ষিত সেকেন্ডে সিক করে (একবার)। */
+  function applyPendingSeek() {
+    const pending = pendingSeekRef.current;
+    const audio = audioRef.current;
+    if (!pending || !audio) return;
+    // অন্য কোনো আয়াত চলতে শুরু করে থাকলে সিক করা যাবে না; nowPlaying
+    // এখনো রেন্ডারে না এলেও (পুনরুদ্ধার সদ্য সেট হয়েছে) সিক চলবে।
+    const np = nowPlayingRef.current;
+    if (np && np.ayah.g !== pending.g) return;
+    pendingSeekRef.current = null;
+    const dur = audio.duration;
+    const target =
+      Number.isFinite(dur) && dur > 0
+        ? Math.min(pending.t, Math.max(0, dur - 0.25))
+        : pending.t;
+    try {
+      audio.currentTime = target;
+    } catch {
+      // সিক ব্যর্থ হলে আয়াতের শুরু থেকেই থাকবে — অ্যাপ চলবে
+    }
+    audio.pause();
+    setPaused(true);
+  }
+
   // ----- audio control -----
 
   function stopAudio() {
     playTokenRef.current++;
+    pendingSeekRef.current = null;
+    // ব্যবহারকারী নিজে বন্ধ করলেন — সংরক্ষিত অবস্থানও মুছে যায়, যাতে
+    // পরে অ্যাপ খুললে বন্ধ করা তিলাওয়াত নিজে থেকে ফিরে না আসে।
+    clearPlayback();
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
@@ -296,11 +464,25 @@ export default function QuranTab({
       return;
     }
     const token = ++playTokenRef.current;
+    pendingSeekRef.current = null;
     setAudioError(null);
     setNowPlaying({ index, ayah });
     setFocusIdx(index);
     setPaused(false);
     markRead(ayah);
+    // নতুন আয়াত শুরু মানেই সংরক্ষিত অবস্থান এখন এই আয়াতের শুরু —
+    // আগের অবস্থান তখনই বদলে যায় (পরে timeupdate/pause হালনাগাদ করে)।
+    const v = viewRef.current;
+    if (v.kind === "surah" || v.kind === "para") {
+      savePlayback({
+        kind: v.kind,
+        n: v.kind === "surah" ? v.n : v.para,
+        g: ayah.g,
+        index,
+        t: 0,
+      });
+      lastSaveRef.current = Date.now();
+    }
     await startStream(ayah, token);
   }
 
@@ -355,6 +537,9 @@ export default function QuranTab({
       void playAt(next);
     } else {
       playTokenRef.current++;
+      // সূরা/পারা স্বাভাবিকভাবে শেষ — সংরক্ষিত অবস্থান মুছে যায়, যাতে
+      // শেষ হয়ে যাওয়া তিলাওয়াত আবার ফিরে না আসে।
+      clearPlayback();
       setNowPlaying(null);
       setPaused(false);
     }
@@ -369,6 +554,22 @@ export default function QuranTab({
         : AUDIO_ERROR_TEXT,
     );
   }
+
+  // সব <audio> এলিমেন্টের জন্য একই হ্যান্ডলার সেট (তালিকা / পড়া /
+  // প্রিয় — এক সময়ে একটিই মাউন্ট থাকে, একই ref ভাগ করে): pause হলে
+  // তখনকার অবস্থান সংরক্ষণ, timeupdate-এ থ্রটলসহ সংরক্ষণ, আর
+  // পুনরুদ্ধারের সিক মেটাডেটা লোড হলেই প্রয়োগ।
+  const audioHandlers = {
+    onEnded: handleEnded,
+    onError: handleAudioError,
+    onPlay: () => setPaused(false),
+    onPause: () => {
+      setPaused(true);
+      persistPlayback();
+    },
+    onTimeUpdate: handleTimeUpdate,
+    onLoadedMetadata: applyPendingSeek,
+  };
 
   // চলমান আয়াতের কার্ড স্ক্রিনের মাঝখানে আনা
   useEffect(() => {
@@ -461,10 +662,7 @@ export default function QuranTab({
         <audio
           ref={audioRef}
           preload="none"
-          onEnded={handleEnded}
-          onError={handleAudioError}
-          onPlay={() => setPaused(false)}
-          onPause={() => setPaused(true)}
+          {...audioHandlers}
           className="hidden"
         />
         <div className="mb-4 flex items-center gap-2">
@@ -582,10 +780,7 @@ export default function QuranTab({
         <audio
           ref={audioRef}
           preload="none"
-          onEnded={handleEnded}
-          onError={handleAudioError}
-          onPlay={() => setPaused(false)}
-          onPause={() => setPaused(true)}
+          {...audioHandlers}
           className="hidden"
         />
 
@@ -946,8 +1141,7 @@ export default function QuranTab({
       <audio
         ref={audioRef}
         preload="none"
-        onEnded={handleEnded}
-        onError={handleAudioError}
+        {...audioHandlers}
         className="hidden"
       />
 
